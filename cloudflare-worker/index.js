@@ -18,7 +18,6 @@
  */
 
 import { connect } from 'cloudflare:sockets';
-import { inflateSync } from 'node:zlib';
 import pngUnfilterWasm from './png-unfilter.wasm';
 
 // Raw HTTPS GET over TLS socket to prevent Cloudflare from injecting
@@ -81,7 +80,7 @@ function isPngBytes(u8) {
     u8[4] === 0x0d && u8[5] === 0x0a && u8[6] === 0x1a && u8[7] === 0x0a;
 }
 
-function tryFastStoredDeflate(idat, totalIdat, expectedRawLen, memU8, wasmInstance = null) {
+function tryFastStoredDeflate(idat, totalIdat, expectedRawLen, memU8, wasmInstance = null, rawPtr = 0) {
   if (totalIdat < 11) return false;
 
   let chunkIdx = 0;
@@ -155,7 +154,7 @@ function tryFastStoredDeflate(idat, totalIdat, expectedRawLen, memU8, wasmInstan
       const curChunk = idat[chunkIdx];
       const avail = curChunk.length - chunkOff;
       const toCopy = Math.min(avail, bytesToRead);
-      memU8.set(curChunk.subarray(chunkOff, chunkOff + toCopy), outPos);
+      memU8.set(curChunk.subarray(chunkOff, chunkOff + toCopy), rawPtr + outPos);
       outPos += toCopy;
       chunkOff += toCopy;
       bytesToRead -= toCopy;
@@ -178,11 +177,11 @@ function tryFastStoredDeflate(idat, totalIdat, expectedRawLen, memU8, wasmInstan
 
   let calcAdler;
   if (wasmInstance && typeof wasmInstance.exports?.adler32 === 'function') {
-    calcAdler = (wasmInstance.exports.adler32(0, expectedRawLen) >>> 0);
+    calcAdler = (wasmInstance.exports.adler32(rawPtr, expectedRawLen) >>> 0);
   } else {
     let s1 = 1, s2 = 0;
     for (let i = 0; i < expectedRawLen; i++) {
-      s1 = (s1 + memU8[i]) % 65521;
+      s1 = (s1 + memU8[rawPtr + i]) % 65521;
       s2 = (s2 + s1) % 65521;
     }
     calcAdler = (((s2 << 16) | s1) >>> 0);
@@ -195,33 +194,25 @@ function tryFastStoredDeflate(idat, totalIdat, expectedRawLen, memU8, wasmInstan
   return true;
 }
 
-function inflateIdatInto(idat, totalIdat, expectedRawLen, target) {
-  const compressed = new Uint8Array(totalIdat);
-  let compressedOffset = 0;
+function decompressIdatIntoWasm(idat, totalIdat, expectedRawLen, instance, memU8, inPtr, rawPtr) {
+  let compressedOffset = inPtr;
   for (const chunk of idat) {
-    compressed.set(chunk, compressedOffset);
+    memU8.set(chunk, compressedOffset);
     compressedOffset += chunk.byteLength;
   }
 
-  let inflated;
-  try {
-    inflated = inflateSync(compressed, { maxOutputLength: expectedRawLen });
-  } catch (error) {
-    if (error?.code === 'ERR_BUFFER_TOO_LARGE') {
-      throw new Error(`Inflated size exceeded expected ${expectedRawLen}`);
-    }
-    throw error;
+  const rc = instance.exports.decompress_zlib(inPtr, totalIdat, rawPtr, expectedRawLen);
+  if (rc === 0) return expectedRawLen;
+  if (rc === 3) {
+    throw new Error(`Inflated size exceeded expected ${expectedRawLen}`);
   }
-
-  if (inflated.byteLength > expectedRawLen) {
-    throw new Error(`Inflated size ${inflated.byteLength} exceeded expected ${expectedRawLen}`);
+  if (rc === 2) {
+    throw new Error(`Inflated size does not match expected ${expectedRawLen}`);
   }
-  if (inflated.byteLength !== expectedRawLen) {
-    throw new Error(`Inflated size ${inflated.byteLength} does not match expected ${expectedRawLen}`);
+  if (rc === 1) {
+    throw new Error('WASM libdeflate decompression failed: corrupt stream or Adler-32 mismatch');
   }
-
-  target.set(inflated);
-  return inflated.byteLength;
+  throw new Error(`Invalid zlib stream (code ${rc})`);
 }
 
 async function decodePngToTs(arrayBuf) {
@@ -275,8 +266,12 @@ async function decodePngToTs(arrayBuf) {
     ? new WebAssembly.Instance(pngUnfilterWasm)
     : (await WebAssembly.instantiate(pngUnfilterWasm)).instance;
   const memory = instance.exports.memory;
+  const heapBase = instance.exports.get_heap_base ? instance.exports.get_heap_base() : 0;
   const outLen = height * stride;
-  const totalNeeded = expectedRawLen + outLen;
+  const rawPtr = heapBase;
+  const outPtr = rawPtr + expectedRawLen;
+  const inPtr = outPtr + outLen;
+  const totalNeeded = inPtr + totalIdat;
 
   const currentBytes = memory.buffer.byteLength;
   if (totalNeeded > currentBytes) {
@@ -284,15 +279,13 @@ async function decodePngToTs(arrayBuf) {
     memory.grow(neededPages);
   }
 
-  const rawPtr = 0;
-  const outPtr = expectedRawLen;
   const memU8 = new Uint8Array(memory.buffer);
 
   // Attempt fast stored-block bulk copy path first
-  const isStored = tryFastStoredDeflate(idat, totalIdat, expectedRawLen, memU8, instance);
+  const isStored = tryFastStoredDeflate(idat, totalIdat, expectedRawLen, memU8, instance, rawPtr);
 
   if (!isStored) {
-    inflateIdatInto(idat, totalIdat, expectedRawLen, memU8);
+    decompressIdatIntoWasm(idat, totalIdat, expectedRawLen, instance, memU8, inPtr, rawPtr);
   }
 
   const retCode = instance.exports.unfilter(rawPtr, outPtr, width, height, bpp);
@@ -369,18 +362,22 @@ async function inflatePngOnly(rawBuf) {
     ? new WebAssembly.Instance(pngUnfilterWasm)
     : (await WebAssembly.instantiate(pngUnfilterWasm)).instance;
   const memory = instance.exports.memory;
-  if (expectedRawLen > memory.buffer.byteLength) {
-    const pages = Math.ceil((expectedRawLen - memory.buffer.byteLength) / 65536);
+  const heapBase = instance.exports.get_heap_base ? instance.exports.get_heap_base() : 0;
+  const rawPtr = heapBase;
+  const inPtr = rawPtr + expectedRawLen;
+  const totalNeeded = inPtr + totalIdat;
+  if (totalNeeded > memory.buffer.byteLength) {
+    const pages = Math.ceil((totalNeeded - memory.buffer.byteLength) / 65536);
     memory.grow(pages);
   }
   const targetBuf = new Uint8Array(memory.buffer);
 
-  const isStored = tryFastStoredDeflate(idat, totalIdat, expectedRawLen, targetBuf, instance);
+  const isStored = tryFastStoredDeflate(idat, totalIdat, expectedRawLen, targetBuf, instance, rawPtr);
   let inflatedLen = 0;
   if (isStored) {
     inflatedLen = expectedRawLen;
   } else {
-    inflatedLen = inflateIdatInto(idat, totalIdat, expectedRawLen, targetBuf);
+    inflatedLen = decompressIdatIntoWasm(idat, totalIdat, expectedRawLen, instance, targetBuf, inPtr, rawPtr);
   }
 
   return { inflatedBytes: inflatedLen, isStored, width, height, stride };

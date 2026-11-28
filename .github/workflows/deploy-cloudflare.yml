@@ -15,11 +15,11 @@ jobs:
     strategy:
       matrix:
         include:
-          # Your 1st Cloudflare account (odedararaj456)
-          - proxy_num: 1
-            account_id: CF_ACCOUNT_ID_1
-            api_token: CF_API_TOKEN_1
-            worker_name: nuvio-proxy
+          # Your 1st Cloudflare account (odedararaj456) - paused for nuvio-proxy2 experiment
+          # - proxy_num: 1
+          #   account_id: CF_ACCOUNT_ID_1
+          #   api_token: CF_API_TOKEN_1
+          #   worker_name: nuvio-proxy
 
           # Your 2nd Cloudflare account (rajodedara360)
           - proxy_num: 2

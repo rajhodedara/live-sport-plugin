@@ -632,4 +632,64 @@ describe('Worker-Level HTTP Endpoint Regressions', () => {
     const decodeBody = Buffer.from(await resDecode.arrayBuffer());
     expect(decodeBody).toEqual(rawTs);
   });
+
+  test('SIMD libdeflate parity: dynamic multi-IDAT, malformed zlib, truncated/oversized output, stored bypass', async () => {
+    const rawTs = Buffer.concat([makeTsPacket(11), makeTsPacket(22), makeTsPacket(33)]);
+    const kwp1 = makeKwp1Payload(rawTs);
+
+    // 1. Dynamic multi-IDAT
+    const { png: dynMultiPng } = buildSyntheticPng({
+      width: 24,
+      height: 16,
+      colorType: 2,
+      filterPattern: [0, 1, 2, 3, 4],
+      payloadData: kwp1,
+      splitIdat: 5,
+      kwLn: kwp1.length,
+      useStoredDeflate: false
+    });
+    const dynInf = await worker.inflatePngOnly(dynMultiPng);
+    expect(dynInf.isStored).toBe(false);
+    const dynOut = await worker.decodePngToTs(dynMultiPng);
+    expect(Buffer.from(dynOut)).toEqual(rawTs);
+
+    // 2. Stored-path bypass
+    const { png: storedPng } = buildSyntheticPng({
+      width: 24,
+      height: 16,
+      colorType: 2,
+      filterPattern: [0],
+      payloadData: kwp1,
+      splitIdat: 2,
+      kwLn: kwp1.length,
+      useStoredDeflate: true
+    });
+    const storedInf = await worker.inflatePngOnly(storedPng);
+    expect(storedInf.isStored).toBe(true);
+    const storedOut = await worker.decodePngToTs(storedPng);
+    expect(Buffer.from(storedOut)).toEqual(rawTs);
+
+    // 3. Malformed zlib header (bad FCHECK and FDICT preset dictionary)
+    const makeSingleIdatPng = (w, h, idatBytes) => Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      makeChunk('IHDR', Buffer.from([0, 0, 0, w, 0, 0, 0, h, 8, 2, 0, 0, 0])),
+      makeChunk('IDAT', idatBytes),
+      makeChunk('IEND', Buffer.alloc(0))
+    ]);
+
+    await expect(worker.decodePngToTs(makeSingleIdatPng(4, 4, Buffer.from([0x78, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]))))
+      .rejects.toThrow(/Invalid zlib/);
+    await expect(worker.decodePngToTs(makeSingleIdatPng(4, 4, Buffer.from([0x78, 0xbb, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]))))
+      .rejects.toThrow(/Invalid zlib/);
+
+    // 4. Truncated output (smaller than expectedRawLen = 4 * (4*3 + 1) = 52)
+    const shortComp = zlib.deflateSync(Buffer.alloc(20));
+    await expect(worker.decodePngToTs(makeSingleIdatPng(4, 4, shortComp)))
+      .rejects.toThrow(/does not match expected/);
+
+    // 5. Oversized output (larger than expectedRawLen = 52)
+    const bigComp = zlib.deflateSync(Buffer.alloc(200));
+    await expect(worker.decodePngToTs(makeSingleIdatPng(4, 4, bigComp)))
+      .rejects.toThrow(/exceeded expected/);
+  });
 });

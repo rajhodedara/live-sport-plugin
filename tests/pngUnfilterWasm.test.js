@@ -68,16 +68,17 @@ function runWasmUnfilter(raw, width, height, bpp) {
   // Instantiate a fresh WebAssembly instance (exclusive memory)
   const instance = new WebAssembly.Instance(wasmModule);
   const memory = instance.exports.memory;
+  const heapBase = instance.exports.get_heap_base ? instance.exports.get_heap_base() : 0;
 
   // Ensure enough memory pages (each page is 64 KiB = 65536 bytes)
   const currentBytes = memory.buffer.byteLength;
-  if (totalLen > currentBytes) {
-    const neededPages = Math.ceil((totalLen - currentBytes) / 65536);
+  if (heapBase + totalLen > currentBytes) {
+    const neededPages = Math.ceil((heapBase + totalLen - currentBytes) / 65536);
     memory.grow(neededPages);
   }
 
-  const rawPtr = 0;
-  const outPtr = rawLen;
+  const rawPtr = heapBase;
+  const outPtr = rawPtr + rawLen;
 
   const memU8 = new Uint8Array(memory.buffer);
   memU8.set(raw, rawPtr);
