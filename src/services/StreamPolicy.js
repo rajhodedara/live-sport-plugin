@@ -82,8 +82,8 @@ function isBlockedDashStream(stream) {
 }
 
 /**
- * True when an HLS media playlist is still parked at media sequence 0. Trex
- * event feeds that never roll over replay their first segment indefinitely.
+ * True when an HLS media playlist is still parked at media sequence 0. Event
+ * feeds that never roll over replay their first segment indefinitely.
  */
 function isFrozenMediaPlaylist(body) {
   if (typeof body !== 'string' || !body.includes('#EXTM3U')) return false;

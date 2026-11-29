@@ -156,7 +156,7 @@ function isMatchLive(match) {
 
   // 2. THE KICKOFF CLOCK IS AUTHORITATIVE.
   //    Providers cache status at fetch time, so a 'live' flag can be wrong in
-  //    both directions: StreamedPk mints it from a stream probe (an upcoming
+  //    both directions: scrapers may mint it from a stream probe (an upcoming
   //    event with an active stream gets flagged live), and scraper caches keep
   //    stale flags for hours. A fixture whose kickoff is still in the future is
   //    therefore NEVER live regardless of the flag, and a fixture inside its
@@ -187,7 +187,7 @@ function isMatchLive(match) {
   }
 
   // 4. 'upcoming' with no usable kickoff: the fresh flag is the only signal
-  //    left, so honour it (streamedpk/ss99 emit this for their never-dated
+  //    left, so honour it (some providers emit this for their never-dated
   //    events; mis-categorised 24/7 channels are already renamed 'networks'
   //    upstream of this function).
   if (match.status === 'upcoming' && !match.date) return false;

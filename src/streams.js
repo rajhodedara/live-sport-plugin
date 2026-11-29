@@ -7,7 +7,7 @@ const { probeBitrate } = require('./services/StreamBitrateProbe');
 const { createDeferredResolution, inconclusiveErrorReason, markInconclusiveStreams,
   inconclusiveStreamsReason, markPartialStreams } = require('./services/StreamResolutionOutcome');
 const { resolveSegmentUrl } = require('./services/HlsRewriteService');
-const { ENGLISH, parseSelectedLanguages, parseLanguagePriority, compareStreams, canonicalLanguage, kafkaPlaybackRank, hasExplicitLanguage } = require('./services/LanguagePriorityService');
+const { ENGLISH, parseSelectedLanguages, parseLanguagePriority, compareStreams, canonicalLanguage, hasExplicitLanguage } = require('./services/LanguagePriorityService');
 const { BASE_URL } = require('./config');
 const { performance } = require('perf_hooks');
 const SkTechCrypto = require('./resolver/sktech/SkTechCrypto');
@@ -16,11 +16,6 @@ const { manifestUserAgent } = require('./services/ManifestUserAgent');
 const { relations: timingRelations } = require('./services/TimingRuntime');
 const { isBlockedDashStream, isBlockedStream, isFrozenMediaPlaylist } = require('./services/StreamPolicy');
 const { isLowPpvSourceMetadata } = require('./services/PpvQualityPolicy');
-const {
-  collectEventStreams,
-  subscribeEventProgress,
-  kafkaEventCandidateKey
-} = require('./services/KafkaEventPlayback');
 
 // Source selection (shared by handleStream and prewarmMatch)
 function detectChannelCountry(channelName) {
@@ -105,10 +100,6 @@ const CHANNEL_FALLBACK_SOURCES = new Set([
 function isChannelFallbackSource(src, stream = null) {
   if (!src || !src.source) return false;
   const source = String(src.source);
-  if (source === 'kafka') {
-    if (src.kafkaFixtureEvents || src.matchMode === 'event' || stream?._kafkaMatchMode === 'event') return false;
-    return true;
-  }
   if (source === 'daddylive') return !isEventStreamSource(src);
   if (source === 'scorezone') return typeof src.id === 'string' && src.id.startsWith('sz_iptv_');
   return CHANNEL_FALLBACK_SOURCES.has(source);
@@ -116,11 +107,10 @@ function isChannelFallbackSource(src, stream = null) {
 
 function isChannelFallbackStream(stream) {
   if (!stream) return false;
-  if (stream._kafkaMatchMode === 'event') return false;
   if (typeof stream._isChannelFallback === 'boolean') return stream._isChannelFallback;
   const source = String(stream._source || stream.source || '');
   if (!source) return false;
-  if (source === 'kafka' || source === 'daddylive') return true;
+  if (source === 'daddylive') return true;
   return CHANNEL_FALLBACK_SOURCES.has(source);
 }
 
@@ -132,7 +122,7 @@ function playbackIdentity(row) {
   return null;
 }
 
-function dedupeByPlaybackIdentity(rows, { preferEvent = false, keepUnkeyed = false } = {}) {
+function dedupeByPlaybackIdentity(rows, { keepUnkeyed = false } = {}) {
   const out = [];
   const seen = new Map();
   for (const row of rows) {
@@ -147,47 +137,11 @@ function dedupeByPlaybackIdentity(rows, { preferEvent = false, keepUnkeyed = fal
       out.push(row);
       continue;
     }
-    if (preferEvent) {
-      const idx = seen.get(identity);
-      if (kafkaPlaybackRank(row) < kafkaPlaybackRank(out[idx])) {
-        out[idx] = row;
-      }
-    }
   }
   return out;
 }
 
-function applyFixtureChannelFallback(streams, match) {
-  if (process.env.KAFKA_EVENT_FIRST_ENABLED !== 'true') return streams;
-  if (!Array.isArray(streams) || streams.length === 0 || !match) return streams;
-  const isTvChannel = Boolean(
-    match.category === 'networks' ||
-    match.isChannel ||
-    String(match.date) === '0' ||
-    match.kickoff === 0 ||
-    String(match.id || '').includes('_ch_')
-  );
-  if (isTvChannel) return streams;
-  try {
-    const { isReplayMatch } = require('./catalog');
-    if (isReplayMatch(match)) return streams;
-  } catch (_) {}
-  const hasVerifiedEvent = streams.some(s =>
-    s &&
-    s._source === 'kafka' &&
-    s._kafkaMatchMode === 'event' &&
-    typeof s.url === 'string' &&
-    s.url.length > 0 &&
-    !s.externalUrl &&
-    !isBlockedStream(s)
-  );
-  if (!hasVerifiedEvent) return streams;
-  const kept = streams.filter(s => !isChannelFallbackStream(s));
-  return kept.length > 0 ? kept : streams;
-}
-
 const SOURCE_PRIORITY = {
-  kafka: 1,
   scorezone: 1,
   timstreams: 2,
   ppvst: 3,
@@ -211,7 +165,6 @@ const SOURCE_PRIORITY = {
   hockeyreplays: 8,
   mlblive: 8,
   admin: 9,
-  streamedpk: 9,
   embedindia: 9,
   embedst: 9,
   cdnlive: 9,
@@ -223,8 +176,8 @@ const VERIFY_BODY_MAX_BYTES = 64 * 1024;
 const { lacksPlaylistEvidence } = require('./services/PlaylistEvidence');
 
 const KNOWN_REPLAY_SOURCES = ['replayzone', 'livetv', 'soccerfull', 'basketballvideo', 'nflvideo', 'fullraces', 'hockeyreplays', 'mlblive'];
-const KNOWN_LIVE_SOURCES = ['ppvst', 'daddylive', 'cdnlive', 'streamsports99', 'timstreams', 'streamsports', 'embedindia', 'embedst', 'streamedpk', 'damitv', 'sktech', 'vavoo', 'ak47live', 'scorezone', 'pitsport', 'sportsbite', 'sportzx', 'roxiestreams', 'moviebox_sports', 'moviebox_tv', 'kafka'];
-const KNOWN_FALLBACKS = ['ppvst', 'daddylive', 'cdnlive', 'streamsports99', 'timstreams', 'streamsports', 'embedindia', 'embedst', 'streamedpk', 'replayzone', 'livetv', 'damitv', 'soccerfull', 'basketballvideo', 'nflvideo', 'fullraces', 'hockeyreplays', 'mlblive', 'sktech', 'vavoo', 'ak47live', 'scorezone', 'pitsport', 'sportsbite', 'sportzx', 'roxiestreams', 'moviebox_sports', 'moviebox_tv', 'kafka'];
+const KNOWN_LIVE_SOURCES = ['ppvst', 'daddylive', 'cdnlive', 'streamsports99', 'timstreams', 'streamsports', 'embedindia', 'embedst', 'damitv', 'sktech', 'vavoo', 'ak47live', 'scorezone', 'pitsport', 'sportsbite', 'sportzx', 'roxiestreams', 'moviebox_sports', 'moviebox_tv'];
+const KNOWN_FALLBACKS = ['ppvst', 'daddylive', 'cdnlive', 'streamsports99', 'timstreams', 'streamsports', 'embedindia', 'embedst', 'replayzone', 'livetv', 'damitv', 'soccerfull', 'basketballvideo', 'nflvideo', 'fullraces', 'hockeyreplays', 'mlblive', 'sktech', 'vavoo', 'ak47live', 'scorezone', 'pitsport', 'sportsbite', 'sportzx', 'roxiestreams', 'moviebox_sports', 'moviebox_tv'];
 
 // Labeling tables hoisted to module scope: they were allocated per request
 // (handleStream) and per formatChannelStreamTitle call.
@@ -240,7 +193,7 @@ const NICE_NAMES = {
   timstreams: 'TimStreams',
   streamsports: 'StreamSports',
   streamsports99: 'StreamSports99',
-  'embedindia': 'Streamed.pk', 'embedst': 'Streamed.pk', 'streamedpk': 'Streamed.pk',
+  'embedindia': 'Streamed.pk', 'embedst': 'Streamed.pk',
   'replayzone': 'ReplayZone',
   'livetv': 'LiveTV',
   'damitv': 'DamiTV',
@@ -262,8 +215,7 @@ const NICE_NAMES = {
   sportzx: 'SportzX',
   roxiestreams: 'RoxieStreams',
   moviebox_sports: 'MovieBox Sports',
-  moviebox_tv: 'MovieBox TV',
-  kafka: 'Kafka'
+  moviebox_tv: 'MovieBox TV'
 };
 
 const CHANNEL_TITLE_NICE_NAMES = {
@@ -274,7 +226,6 @@ const CHANNEL_TITLE_NICE_NAMES = {
   streamsports: 'StreamSports',
   embedindia: 'Streamed.pk',
   embedst: 'Streamed.pk',
-  streamedpk: 'Streamed.pk',
   replayzone: 'ReplayZone',
   livetv: 'LiveTV',
   damitv: 'DamiTV',
@@ -294,8 +245,7 @@ const CHANNEL_TITLE_NICE_NAMES = {
   sportzx: 'SportzX',
   roxiestreams: 'RoxieStreams',
   moviebox_sports: 'MovieBox Sports',
-  moviebox_tv: 'MovieBox TV',
-  kafka: 'Kafka'
+  moviebox_tv: 'MovieBox TV'
 };
 
 function isReplaySource(sourceName) {
@@ -316,7 +266,6 @@ function selectSources(matchSources, config, match = null) {
 
   const checkAllowed = (srcName, enabledList) => {
     if (srcName.startsWith('yaml_')) return true;
-    if (srcName === 'embedindia' || srcName === 'embedst') return enabledList.includes('streamedpk');
     return enabledList.includes(srcName);
   };
 
@@ -405,9 +354,6 @@ async function dispatchToProvider(sourceName, src, match, opts = {}) {
   } else if (sourceName === 'embedst') {
     const provider = container.resolve('embedStProvider');
     resStreams = await provider.resolveStream(src.id, match.category, match.title, src);
-  } else if (sourceName === 'streamedpk') {
-    const provider = container.resolve('streamedPkProvider');
-    resStreams = await provider.resolveStream(src.id, match.category, match.title, src);
   } else if (sourceName === 'replayzone') {
     const provider = container.resolve('replayzoneProvider');
     resStreams = await provider.resolveStream(src.id, match.category, match.title, src);
@@ -468,25 +414,6 @@ async function dispatchToProvider(sourceName, src, match, opts = {}) {
   } else if (sourceName === 'moviebox_tv') {
     const provider = container.resolve('movieboxTvProvider');
     resStreams = await provider.resolveStream(src.id, match.category, match.title, src);
-  } else if (sourceName === 'kafka') {
-    const provider = container.resolve('kafkaProvider');
-    const hasDedicatedEventSource = Array.isArray(match?.sources) &&
-      match.sources.some(s => s.source === 'kafka' && s.matchMode === 'event');
-    const shouldResolveEvents = process.env.KAFKA_EVENT_FIRST_ENABLED !== 'true' && typeof provider.resolveEventStreams === 'function' &&
-      src.matchMode !== 'event' && !hasDedicatedEventSource;
-
-    if (shouldResolveEvents) {
-      const [directStreams, eventStreams] = await Promise.all([
-        provider.resolveStream(src.id, match.category, match.title, src, opts),
-        provider.resolveEventStreams(match, opts).catch(err => {
-          console.warn(`[streams.js] kafka event search failed: ${err?.message || err}`);
-          return [];
-        })
-      ]);
-      resStreams = [...(eventStreams || []).filter(Boolean), ...(directStreams || [])];
-    } else {
-      resStreams = await provider.resolveStream(src.id, match.category, match.title, src, opts);
-    }
   } else if (sourceName.startsWith('yaml_')) {
     const yamlProviders = container.resolve('yamlProviders');
     const pName = sourceName.replace('yaml_', '');
@@ -1025,7 +952,7 @@ function evaluatePlaylistLiveness({ prevSequence, prevObservedAt, currentSequenc
   return 'ok';
 }
 
-function classifyKafkaFailureReason(error, status, phase = 'playlist') {
+function classifyVerificationFailureReason(error, status, phase = 'playlist') {
   if (error) {
     try {
       const seen = new Set();
@@ -1042,8 +969,8 @@ function classifyKafkaFailureReason(error, status, phase = 'playlist') {
     } catch (_) {
       return { reason: 'definitive_rejection', retryable: false };
     }
-    if (typeof error.kafkaFailureReason === 'string' && error.kafkaFailureReason) {
-      const r = error.kafkaFailureReason;
+    if (typeof error.failureReason === 'string' && error.failureReason) {
+      const r = error.failureReason;
       const retryable = !['definitive_rejection', 'unsupported_policy', 'ended_or_frozen', 'playlist_invalid', 'empty_streams', 'cancelled', 'deadline_expired'].includes(r);
       return { reason: r, retryable };
     }
@@ -1157,12 +1084,12 @@ async function verifyRecentEventSegment(playlistText, playlistUrl, reqHeaders, v
 
     if (attemptResult && attemptResult.ok) return { ok: true };
     if (attemptResult && !attemptResult.definitive && isTransientStatus(attemptResult.status)) {
-      const classified = classifyKafkaFailureReason(null, attemptResult.status, 'segment');
+      const classified = classifyVerificationFailureReason(null, attemptResult.status, 'segment');
       return { ok: false, retryable: classified.retryable, reason: classified.reason };
     }
     return { ok: false, retryable: false, reason: 'segment_failed' };
   } catch (err) {
-    const classified = classifyKafkaFailureReason(err, null, 'segment');
+    const classified = classifyVerificationFailureReason(err, null, 'segment');
     return {
       ok: false,
       retryable: classified.retryable,
@@ -1275,7 +1202,7 @@ async function verifyStreams(streams, cacheKey, m3u8Parser, resolveCache, opts =
         console.log(`[Filter] Dropped stream (${kind}): ${targetUrl} - ${fetchErr.message}`);
         let retryableVerifyFailure = false;
         if (opts.onVerifyFailure) {
-          const classified = classifyKafkaFailureReason(fetchErr, null, 'playlist');
+          const classified = classifyVerificationFailureReason(fetchErr, null, 'playlist');
           retryableVerifyFailure = Boolean(classified.retryable);
           opts.onVerifyFailure(classified.reason, classified.retryable);
         }
@@ -1336,7 +1263,7 @@ async function verifyStreams(streams, cacheKey, m3u8Parser, resolveCache, opts =
           return s;
         }
         if (opts.onVerifyFailure) {
-          const classified = classifyKafkaFailureReason(null, res.status, 'playlist');
+          const classified = classifyVerificationFailureReason(null, res.status, 'playlist');
           opts.onVerifyFailure(classified.reason, classified.retryable);
           if (classified.retryable) {
             console.log(`[Filter] Temporarily unavailable stream (${res.status}): ${targetUrl}`);
@@ -1372,16 +1299,6 @@ async function verifyStreams(streams, cacheKey, m3u8Parser, resolveCache, opts =
       if (/takedownslate|ptv_takedownslates/i.test(bodySample)) {
         console.log(`[Filter] Dropped Pluto takedown slate: ${targetUrl}`);
         if (opts.onVerifyFailure) opts.onVerifyFailure('unsupported_policy', false);
-        if (cacheKey) resolveCache.noteFailure(cacheKey);
-        return null;
-      }
-
-      // Reject frozen Trex playlists: a media playlist still parked at
-      // #EXT-X-MEDIA-SEQUENCE:0 never advances, so every viewer loops the same
-      // first segment until the token dies.
-      if (s._source === 'kafka' && process.env.KAFKA_LIVENESS_GUARD_ENABLED !== 'false' && isFrozenMediaPlaylist(bodySample)) {
-        console.log(`[Filter] Dropped frozen playlist (sequence 0): ${targetUrl}`);
-        if (opts.onVerifyFailure) opts.onVerifyFailure('ended_or_frozen', false);
         if (cacheKey) resolveCache.noteFailure(cacheKey);
         return null;
       }
@@ -1451,22 +1368,12 @@ async function verifyStreams(streams, cacheKey, m3u8Parser, resolveCache, opts =
           // never be labelled. A master playlist's declared RESOLUTION/BANDWIDTH
           // still overrides everything, exactly as before.
           applyParsedPlaylistQuality(s, parsedQuality);
-          if (s._source === 'kafka' || s.sourceName === 'kafka') {
-            const dimMatch = /(?:^|\D)\d+x(\d+)(?:\D|$)/i.exec(String(parsedQuality.resolution || ''));
-            const parsedHeight = dimMatch ? Number(dimMatch[1]) : Number(parsedQuality.height);
-            if (Number.isFinite(parsedHeight) && parsedHeight > 0) {
-              s._kafkaVerifiedHeight = parsedHeight;
-            }
-          }
         }
 
         if (ENABLE_SPEED_PROBE && !opts.skipSpeedProbe && !bodyTruncated) {
           await measureStreamSpeed(s, targetUrl, bodySample, referer, origin, m3u8Parser, verifyDeadlineAt);
         }
 
-        // Single-variant playlist (Kafka/Trex): nothing above could name a tier,
-        // so read the first segment's length once and turn it into a real
-        // bitrate. Cheap because the body is cancelled on the headers.
         if (s.measureBitrate && !s.bitrate && !bodyTruncated && !isMpd && !isMp4) {
           const measured = await probeBitrate({
             playlistText: bodySample,
@@ -1475,9 +1382,6 @@ async function verifyStreams(streams, cacheKey, m3u8Parser, resolveCache, opts =
           });
           if (measured.bitrate) s.bitrate = measured.bitrate;
           if (measured.resolution && (!s.resolution || s.resolution === 'HD')) s.resolution = measured.resolution;
-          if ((s._source === 'kafka' || s.sourceName === 'kafka') && Number.isFinite(measured.bitrateBps) && measured.bitrateBps > 0) {
-            s._kafkaMeasuredBitrateBps = measured.bitrateBps;
-          }
         }
       }
 
@@ -1535,306 +1439,11 @@ async function mintVerifiedSources(src, match, config, cacheKey, opts = {}) {
   } };
   const resolveCache = container.resolve('streamResolveCache');
   const m3u8Parser = container.resolve('m3u8Parser');
-  if (src.kafkaFixtureEvents === true) {
-    const provider = container.resolve('kafkaProvider');
-    const deadlineAt = options.deadlineAt ?? Date.now() + RESOLVE_TOTAL_BUDGET_MS;
-    const timeoutController = new AbortController();
-    const timer = setTimeout(() => timeoutController.abort(createAttemptTimeoutError()), Math.max(1, deadlineAt - Date.now()));
-    const signal = options.signal ? AbortSignal.any([options.signal, timeoutController.signal]) : timeoutController.signal;
-    const baseProbeOpts = {
-      ...options,
-      deadlineAt: undefined,
-      signal: undefined,
-      onInconclusive: undefined,
-      onCandidateOutcome: undefined,
-      timingStream: undefined,
-      requireLivePlaylist: true,
-      skipSpeedProbe: true,
-      verifyEventSegment: true
-    };
-    const isStreamValid = (stream) => {
-      if (!stream?._cacheKey || typeof resolveCache?.has !== 'function') return true;
-      return Boolean(resolveCache.has(stream._cacheKey) && !resolveCache.isDeferred?.(stream._cacheKey));
-    };
-    const raceWithAbort = (promise, sig) => {
-      if (!sig) return promise.then((value) => ({ aborted: false, value }));
-      if (sig.aborted) return Promise.resolve({ aborted: true, value: null });
-      return new Promise((resolve, reject) => {
-        let settled = false;
-        const onAbort = () => {
-          if (settled) return;
-          settled = true;
-          resolve({ aborted: true, value: null });
-        };
-        sig.addEventListener('abort', onAbort, { once: true });
-        promise.then(
-          (value) => {
-            if (settled) return;
-            settled = true;
-            sig.removeEventListener('abort', onAbort);
-            resolve({ aborted: false, value });
-          },
-          (err) => {
-            if (settled) return;
-            settled = true;
-            sig.removeEventListener('abort', onAbort);
-            reject(err);
-          }
-        );
-      });
-    };
-    try {
-      const outcome = await collectEventStreams({
-        provider,
-        match,
-        signal,
-        isStreamValid,
-        probeOwnsSlot: true,
-        onCandidateOutcome: options.onCandidateOutcome,
-        metrics: stats => {
-          try {
-            const health = container.resolve('providerHealthService');
-            health?.recordKafkaPlayback?.(stats);
-          } catch (_) { /* missing metrics cannot prevent playback */ }
-        },
-        onProgress: options.onProgress,
-        probe: async (candidate, jobSignal, probeMeta = {}) => {
-          const candidateId = String(candidate.id);
-          const candidateKey = kafkaEventCandidateKey(match, candidateId);
-          const jobDeadlineAt = Number.isFinite(probeMeta.workDeadlineAt) ? probeMeta.workDeadlineAt : (Date.now() + 60000);
-          let mintedInThisCall = false;
-          let mintOutcome = null;
 
-          const mintCandidate = async () => {
-            if (jobSignal?.aborted || Date.now() >= jobDeadlineAt) {
-              mintOutcome = { streams: [], retryableReason: null, rejectReason: 'deadline_expired', cancelledBeforeStart: true };
-              return createDeferredResolution('deadline_expired', 0);
-            }
-            const runSlot = async () => {
-              if (jobSignal?.aborted || Date.now() >= jobDeadlineAt) {
-                mintOutcome = { streams: [], retryableReason: null, rejectReason: 'deadline_expired', cancelledBeforeStart: true };
-                return createDeferredResolution('deadline_expired', 0);
-              }
-              mintedInThisCall = true;
-              try { probeMeta.onProbeStarted?.(); } catch (_) {}
-
-              let resolveReason = null;
-              let resolveRetryable = false;
-              let resolveOutcome = null;
-              let verifyReason = null;
-              let verifyRetryable = false;
-
-              const probeOpts = {
-                ...baseProbeOpts,
-                signal: jobSignal,
-                preserveFailure: true,
-                onResolveOutcome: (r) => { resolveOutcome = r; },
-                onResolveFailure: (err) => {
-                  const classified = classifyKafkaFailureReason(err, null, 'resolve');
-                  resolveReason = classified.reason;
-                  resolveRetryable = classified.retryable;
-                },
-                onVerifyFailure: (reason, retryable) => {
-                  verifyReason = reason;
-                  verifyRetryable = Boolean(retryable);
-                }
-              };
-              const channel = {
-                source: 'kafka',
-                matchMode: 'event',
-                id: candidate.id,
-                channelName: candidate.name || candidate.channelName,
-                country: candidate.country,
-                language: candidate.language
-              };
-              const resolved = await resolveSource(channel, match, config, probeOpts);
-              const direct = (Array.isArray(resolved) ? resolved : []).filter(s => s && s.url && !s.externalUrl);
-              const checked = [];
-              // Verify all distinct direct URLs of one candidate sequentially inside one probe slot.
-              for (const s of direct) {
-                if (jobSignal?.aborted || Date.now() >= jobDeadlineAt) {
-                  verifyReason = 'deadline_expired';
-                  verifyRetryable = false;
-                  break;
-                }
-                const verified = await verifyStreams([s], null, m3u8Parser, resolveCache, probeOpts);
-                for (const v of verified) {
-                  checked.push({
-                    ...v,
-                    _kafkaMatchMode: 'event',
-                    _isChannelFallback: false,
-                    _kafkaCandidateId: candidateId,
-                    _cacheKey: candidateKey
-                  });
-                }
-              }
-              if (checked.length > 0 && !jobSignal?.aborted && Date.now() < jobDeadlineAt) {
-                mintOutcome = { streams: checked, retryableReason: null };
-                return checked;
-              }
-              if (jobSignal?.aborted || Date.now() >= jobDeadlineAt) {
-                mintOutcome = { streams: [], retryableReason: null, rejectReason: 'deadline_expired' };
-                return createDeferredResolution('deadline_expired', 0);
-              }
-              const retryableReason = verifyReason
-                ? (verifyRetryable ? verifyReason : null)
-                : (resolveReason && resolveRetryable ? resolveReason : null);
-              if (retryableReason) {
-                mintOutcome = { streams: [], retryableReason, rejectReason: null };
-                const retryAfterMs = (Number(probeMeta.attempt) || 1) < 2 ? 0 : 2000;
-                return createDeferredResolution(retryableReason, retryAfterMs);
-              }
-              const rejectReason = verifyReason || resolveReason || resolveOutcome ||
-                (direct.length === 0 ? 'empty_streams' : 'definitive_rejection');
-              mintOutcome = { streams: [], retryableReason: null, rejectReason };
-              return [];
-            };
-
-            try {
-              return typeof provider?.withEventProbe === 'function'
-                ? await provider.withEventProbe(runSlot, jobSignal)
-                : await runSlot();
-            } catch (err) {
-              if (err?.name === 'AbortError' || jobSignal?.aborted || Date.now() >= jobDeadlineAt) {
-                mintOutcome = { streams: [], retryableReason: null, rejectReason: 'deadline_expired', cancelledBeforeStart: true };
-                return createDeferredResolution('deadline_expired', 0);
-              }
-              throw err;
-            }
-          };
-
-          const hasSharedCache = typeof resolveCache?.getOrCreate === 'function';
-          const settled = hasSharedCache
-            ? await raceWithAbort(resolveCache.getOrCreate(candidateKey, mintCandidate, options.timingStream), jobSignal)
-            : { aborted: false, value: await mintCandidate() };
-
-          if (settled.aborted || jobSignal?.aborted) {
-            return { streams: [], retryableReason: null, rejectReason: 'deadline_expired' };
-          }
-          if (mintOutcome?.cancelledBeforeStart) {
-            return mintOutcome;
-          }
-          if (mintedInThisCall && mintOutcome) {
-            if (mintOutcome.retryableReason && (Number(probeMeta.attempt) || 1) < 2) {
-              resolveCache?.entries?.delete?.(candidateKey);
-            }
-            if (mintOutcome.streams.length > 0 && hasSharedCache) {
-              const cachedAlive = Array.isArray(settled.value) ? settled.value : [];
-              if (cachedAlive.length === 0) {
-                return { streams: [], retryableReason: null, rejectReason: 'definitive_rejection' };
-              }
-              return {
-                streams: cachedAlive.map((s) => ({
-                  ...s,
-                  _kafkaMatchMode: 'event',
-                  _isChannelFallback: false,
-                  _kafkaCandidateId: candidateId,
-                  _cacheKey: candidateKey
-                })),
-                retryableReason: null
-              };
-            }
-            return mintOutcome;
-          }
-
-          const cachedRows = Array.isArray(settled.value) ? settled.value : [];
-          if (cachedRows.length > 0) {
-            return {
-              streams: cachedRows.map((s) => ({
-                ...s,
-                _kafkaMatchMode: 'event',
-                _isChannelFallback: false,
-                _kafkaCandidateId: candidateId,
-                _cacheKey: candidateKey
-              })),
-              retryableReason: null,
-              cacheHit: true
-            };
-          }
-          if (typeof resolveCache?.isDeferred === 'function' && resolveCache.isDeferred(candidateKey)) {
-            return { streams: [], retryableReason: 'unavailable', rejectReason: null };
-          }
-          return { streams: [], retryableReason: null, rejectReason: 'cached_rejection' };
-        }
-      });
-      const rows = Array.isArray(outcome) ? outcome : (outcome?.streams || []);
-      const incomplete = Boolean(!Array.isArray(outcome) && outcome?.incomplete);
-      if (!rows.length && (incomplete || inconclusiveReason || signal.aborted)) {
-        const reason = inconclusiveReason || outcome?.reason || 'deadline';
-        options.onInconclusive(reason);
-        return createDeferredResolution(reason);
-      }
-      if (rows.length > 0 && incomplete) {
-        options.onInconclusive(outcome?.reason || 'partial');
-        return markPartialStreams(rows, 2000);
-      }
-      return rows;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-  const isKafkaChannel = src?.source === 'kafka';
-  const channelOpts = isKafkaChannel ? {
-    ...options,
-    preserveFailure: true,
-    onResolveOutcome: (outcome) => {
-      try { opts?.onResolveOutcome?.(outcome); } catch (_) {}
-      try {
-        opts?.onCandidateOutcome?.({
-          source: 'kafka',
-          matchId: match?.id,
-          candidateId: String(src.id || ''),
-          stage: 'resolve',
-          reason: String(outcome || 'empty_streams')
-        });
-      } catch (_) {}
-    },
-    onResolveFailure: (err) => {
-      try { opts?.onResolveFailure?.(err); } catch (_) {}
-      const classified = classifyKafkaFailureReason(err, null, 'resolve');
-      try {
-        opts?.onCandidateOutcome?.({
-          source: 'kafka',
-          matchId: match?.id,
-          candidateId: String(src.id || ''),
-          stage: 'resolve',
-          reason: classified.reason
-        });
-      } catch (_) {}
-      if (classified.retryable) {
-        const reason = classified.reason === 'capacity'
-          ? 'capacity'
-          : classified.reason === 'resolve_timeout'
-            ? 'timeout'
-            : 'unavailable';
-        options.onInconclusive(reason);
-      }
-    },
-    onVerifyFailure: (reason, retryable) => {
-      try { opts?.onVerifyFailure?.(reason, retryable); } catch (_) {}
-      try {
-        opts?.onCandidateOutcome?.({
-          source: 'kafka',
-          matchId: match?.id,
-          candidateId: String(src.id || ''),
-          stage: 'verify',
-          reason: String(reason || 'playlist_invalid')
-        });
-      } catch (_) {}
-      if (retryable) {
-        const mapped = reason === 'capacity'
-          ? 'capacity'
-          : reason === 'playlist_timeout' || reason === 'segment_timeout'
-            ? 'timeout'
-            : 'unavailable';
-        options.onInconclusive(mapped);
-      }
-    }
-  } : options;
-  const minted = await resolveSource(src, match, config, channelOpts);
+  const minted = await resolveSource(src, match, config, options);
   const providerReason = inconclusiveStreamsReason(minted);
   if (providerReason) options.onInconclusive(providerReason);
-  const verified = await verifyStreams(minted, cacheKey, m3u8Parser, resolveCache, channelOpts);
+  const verified = await verifyStreams(minted, cacheKey, m3u8Parser, resolveCache, options);
   if (!inconclusiveReason || verified.some(row => row && row.url)) return verified;
   // A surviving web button does not establish that the direct feed is gone.
   // Keep that usable fallback, but retry the inconclusive direct work soon.
@@ -1849,13 +1458,12 @@ async function mintVerifiedSources(src, match, config, cacheKey, opts = {}) {
 // smaller number if they ever want to cap it, but the safe default is "everything".
 // Providers excluded from PREWARMING (not from on-demand resolution).
 // Minting these is the heaviest work in the app:
-//   - admin/echo/golf/delta/streamedpk/embedindia/embedst: Streamed.pk embed
-//     chain — each variant spawns a WASM child process (StreamedPkProvider's
-//     own comment), batches of 5 per mint.
+//   - admin/echo/golf/delta/embedindia/embedst: embed
+//     chain — each variant spawns a WASM child process, batches of 5 per mint.
 //   - ppvst: spawns a full child Node process per resolve (PpvStProvider).
 // Prewarming them all night is what saturated the origin at peak (measured:
 // Cloudflare 524s). They still resolve normally when a user clicks them.
-const DEFAULT_PREWARM_SKIP_PROVIDERS = 'admin,echo,golf,delta,streamedpk,embedindia,embedst,ppvst,scorezone,pitsport';
+const DEFAULT_PREWARM_SKIP_PROVIDERS = 'admin,echo,golf,delta,embedindia,embedst,ppvst,scorezone,pitsport';
 
 function prewarmSkipProvidersSet() {
   const raw = process.env.PREWARM_SKIP_PROVIDERS === undefined
@@ -1866,9 +1474,7 @@ function prewarmSkipProvidersSet() {
 }
 
 function resolveKey(src, matchId) {
-  const key = require('./services/StreamResolveCache').resolveKey(src, matchId);
-  return src.source === 'kafka' && process.env.KAFKA_EVENT_FIRST_ENABLED === 'true'
-    ? key + ':v3:' + (src.matchMode || 'label') : key;
+  return require('./services/StreamResolveCache').resolveKey(src, matchId);
 }
 
 // Background prewarming is best-effort work: bound it per worker and drop excess
@@ -1920,8 +1526,7 @@ function schedulePrewarm(task) {
 async function prewarmMatchNow(match, config, topN = Number.MAX_SAFE_INTEGER, opts = { skipSpeedProbe: true }) {
   try {
     if (!match) return;
-    const effectiveSources = (Array.isArray(match.sources) ? match.sources : []).filter(src =>
-      !(process.env.KAFKA_EVENT_FIRST_ENABLED === 'true' && src.source === 'kafka' && src.matchMode === 'event'));
+    const effectiveSources = Array.isArray(match.sources) ? match.sources : [];
     if (effectiveSources.length === 0) return;
     const resolveCache = container.resolve('streamResolveCache');
     const activeSources = selectSources(effectiveSources, config || null, match);
@@ -2088,47 +1693,6 @@ function deduplicateResolutions(streams) {
   return streams;
 }
 
-const MAX_EVENT_TRACE_EVENTS = 200;
-
-function isKafkaTraceSelected(matchId) {
-  const raw = process.env.KAFKA_EVENT_TRACE_FIXTURE_ID || process.env.KAFKA_EVENT_TRACE_FIXTURES || '';
-  if (!raw || !matchId) return false;
-  const target = String(matchId).trim();
-  return raw.split(',').some(item => item.trim() === target);
-}
-
-function createFixtureTraceSink(matchId, userCallback) {
-  const operatorEnabled = isKafkaTraceSelected(matchId);
-  if (!operatorEnabled && typeof userCallback !== 'function') return null;
-  const startedAt = Date.now();
-  let emitted = 0;
-  const latestByCandidate = new Map();
-  const emit = (rawEvent) => {
-    if (!rawEvent || !rawEvent.candidateId) return;
-    if (emitted >= MAX_EVENT_TRACE_EVENTS) return;
-    emitted += 1;
-    const event = {
-      pid: process.pid,
-      source: String(rawEvent.source || 'kafka'),
-      matchId: String(rawEvent.matchId || rawEvent.fixtureId || matchId || ''),
-      fixtureId: String(rawEvent.fixtureId || matchId || ''),
-      candidateId: String(rawEvent.candidateId),
-      stage: String(rawEvent.stage || ''),
-      reason: String(rawEvent.reason || rawEvent.stage || ''),
-      attempt: Number(rawEvent.attempt) || 0,
-      elapsedMs: Number.isFinite(rawEvent.elapsedMs) ? rawEvent.elapsedMs : Math.max(0, Date.now() - startedAt)
-    };
-    latestByCandidate.set(event.candidateId, event);
-    if (operatorEnabled) {
-      console.info('[KafkaEventTrace]', JSON.stringify(event));
-    }
-    if (typeof userCallback === 'function') {
-      try { userCallback(event); } catch (_) {}
-    }
-  };
-  return { emit, latestByCandidate };
-}
-
 async function handleStream(type, id, config) {
   if ((type !== 'tv' && type !== 'series' && type !== 'channel') || !id.startsWith('nuvio_sport_')) {
     return { streams: [] };
@@ -2151,16 +1715,7 @@ async function handleStream(type, id, config) {
   if (!matchId) return { streams: [] };
   const match = cacheService.findMatch(matchId);
 
-  let effectiveSources = (match && Array.isArray(match.sources)) ? match.sources : [];
-  if (match && process.env.KAFKA_EVENT_FIRST_ENABLED === 'true') {
-    effectiveSources = effectiveSources.filter(s => !(s?.source === 'kafka' && s.matchMode === 'event'));
-    let provider = null;
-    try { provider = container.resolve('kafkaProvider'); } catch (_) {}
-    if (provider?.isEventFixtureEligible?.(match)) {
-      effectiveSources = [{ source: 'kafka', kafkaFixtureEvents: true,
-        id: 'fixture-events-v3-' + match.id + '-' + String(match.date || '') }, ...effectiveSources];
-    }
-  }
+  const effectiveSources = (match && Array.isArray(match.sources)) ? match.sources : [];
 
   if (!match || effectiveSources.length === 0) {
     return { streams: [] };
@@ -2288,10 +1843,6 @@ async function handleStream(type, id, config) {
     if (!canonicalLang) return true;
     return strictLanguageSet.has(canonicalLang);
   };
-  const mixedKafkaFixture = process.env.KAFKA_EVENT_FIRST_ENABLED === 'true' &&
-    !isChannelCard &&
-    !isReplayCard &&
-    activeSources.some(s => s && s.source === 'kafka');
   const streamScorer = container.resolve('streamScorer');
 
   const resolveCache = container.resolve('streamResolveCache');
@@ -2315,16 +1866,6 @@ async function handleStream(type, id, config) {
   // counted per resolved source key, not per quality/stream variant.
   const PRIORITY1_QUORUM = 3;
   const inFlight = [];
-  const progressUnsubs = [];
-  const traceSink = createFixtureTraceSink(match.id, config?._onCandidateOutcome);
-  let kafkaProviderInstance = null;
-  if (process.env.KAFKA_EVENT_FIRST_ENABLED === 'true') {
-    try { kafkaProviderInstance = container.resolve('kafkaProvider'); } catch (_) {}
-  }
-  const eventStreamValid = (stream) => {
-    if (!stream?._cacheKey || typeof resolveCache?.has !== 'function') return true;
-    return Boolean(resolveCache.has(stream._cacheKey) && !resolveCache.isDeferred?.(stream._cacheKey));
-  };
   const cloneProgressStream = (st, key) => {
     const copy = {
       ...st,
@@ -2352,80 +1893,33 @@ async function handleStream(type, id, config) {
     const isPriority1 = SOURCE_PRIORITY[src.source] === 1;
     // Local positive cache entries are already verified. On a warm re-click,
     // wait for these cheap reads, not for new scrapes on the missing mirrors.
-    const wasWarm = !src.kafkaFixtureEvents && isPriority1 && Boolean(resolveCache.has?.(key));
+    const wasWarm = isPriority1 && Boolean(resolveCache.has?.(key));
     const state = {
       key,
       source: src.source,
       srcId: src.id,
-      eventDiscovery: Boolean(src.kafkaFixtureEvents),
       isChannelSource: isChannelFallbackSource(src),
       isPriority1,
       wasWarm,
-      wasDeferred: !src.kafkaFixtureEvents && Boolean(resolveCache.isDeferred?.(key)),
+      wasDeferred: Boolean(resolveCache.isDeferred?.(key)),
       promise: null,
       settled: false,
       value: [],
-      eventProgress: [],
       listeners: new Set(),
-      inconclusive: !src.kafkaFixtureEvents && Boolean(resolveCache.isDeferred?.(key))
+      inconclusive: Boolean(resolveCache.isDeferred?.(key))
     };
-    const pushProgress = (rows) => {
-      if (!Array.isArray(rows) || state.settled) return;
-      state.eventProgress = rows.map(st => cloneProgressStream(st, key));
-      for (const fn of state.listeners) fn();
-    };
-    if (state.eventDiscovery && kafkaProviderInstance) {
-      progressUnsubs.push(subscribeEventProgress(kafkaProviderInstance, match, pushProgress, eventStreamValid));
-    }
     const mint = () => mintVerifiedSources(src, match, config, key, {
-      ...(traceSink ? { onCandidateOutcome: traceSink.emit } : {}),
       onInconclusive() { state.inconclusive = true; }
     });
-    if (traceSink) mint.onResolveOutcome = traceSink.emit;
-    const promise = (src.kafkaFixtureEvents
-      ? mintVerifiedSources(src, match, config, null, {
-          deadlineAt: resolutionStartedAt + HARD_DEADLINE_MS,
-          onProgress: pushProgress,
-          timingStream,
-          ...(traceSink ? { onCandidateOutcome: traceSink.emit } : {}),
-          onInconclusive() { state.inconclusive = true; }
-        })
-      : resolveCache.getOrCreate(key, mint, timingStream))
+    const promise = resolveCache.getOrCreate(key, mint, timingStream)
       .then((minted) => {
         const rows = Array.isArray(minted) ? minted : [];
         const hasResults = rows.length > 0;
         state.inconclusive = state.inconclusive ||
-          (!src.kafkaFixtureEvents && Boolean(resolveCache.isDeferred?.(key))) ||
+          Boolean(resolveCache.isDeferred?.(key)) ||
           (!hasResults && state.inconclusive);
         state.value = rows.map((st) => cloneProgressStream(st, key));
         state.settled = true;
-        if (traceSink && !src.kafkaFixtureEvents) {
-          if (hasResults) {
-            traceSink.emit({
-              source: src.source,
-              matchId: match.id,
-              candidateId: String(src.id || key),
-              stage: 'published',
-              reason: state.wasWarm ? 'published_cached' : 'published'
-            });
-          } else if (state.wasDeferred) {
-            traceSink.emit({
-              source: src.source,
-              matchId: match.id,
-              candidateId: String(src.id || key),
-              stage: 'cache',
-              reason: 'deferred_hit'
-            });
-          } else if (!resolveCache.isDeferred?.(key) && resolveCache.entries?.get(key)?.status === 'failed') {
-            traceSink.emit({
-              source: src.source,
-              matchId: match.id,
-              candidateId: String(src.id || key),
-              stage: 'cache',
-              reason: 'failed_hit'
-            });
-          }
-        }
         return state.value;
       })
       .catch(() => { state.settled = true; return []; });
@@ -2433,211 +1927,128 @@ async function handleStream(type, id, config) {
     inFlight.push(state);
   }
 
-  try {
-    // Inspect the current publication snapshot without changing cached/provider
-    // rows. A web fallback or a result removed by the final policy is not a
-    // working feed for either quorum.
-    const isYoutubeRow = (row) => {
-      if (row.ytId) return true;
-      let external = row.externalUrl;
-      if (typeof external !== 'string') return false;
-      if (external.includes('/watch?')) {
-        const wrapped = external.match(/[?&](?:url|embed)=([^&]+)/);
-        if (wrapped) {
-          try { external = decodeURIComponent(wrapped[1]); } catch (_) {}
-        }
+  // Inspect the current publication snapshot without changing cached/provider
+  // rows. A web fallback or a result removed by the final policy is not a
+  // working feed for either quorum.
+  const isYoutubeRow = (row) => {
+    if (row.ytId) return true;
+    let external = row.externalUrl;
+    if (typeof external !== 'string') return false;
+    if (external.includes('/watch?')) {
+      const wrapped = external.match(/[?&](?:url|embed)=([^&]+)/);
+      if (wrapped) {
+        try { external = decodeURIComponent(wrapped[1]); } catch (_) {}
       }
-      return /youtube\.com|youtu\.be/i.test(external);
-    };
-    const isDirectRow = (row) => isYoutubeRow(row) ||
-      (typeof row.url === 'string' && row.url.length > 0 && !row.externalUrl && row.name !== 'Nuvio Web Player');
-    const hasVerifiedKafkaEvent = (rows) => process.env.KAFKA_EVENT_FIRST_ENABLED === 'true' &&
-      rows.some(row => row && row._source === 'kafka' && row._kafkaMatchMode === 'event' && isDirectRow(row));
-    const hasKafkaDirect = (rows) => mixedKafkaFixture &&
-      rows.some(row => row && (row._source === 'kafka' || row.sourceName === 'kafka') && isDirectRow(row));
-    const publicationRows = () => {
-      const current = inFlight.flatMap(f => {
-        const rows = f.settled ? f.value : f.eventProgress;
-        return Array.isArray(rows) ? rows : [];
-      });
-      const prematch = suppressPreMatchTeamChannels(current, match);
-      const eligible = prematch.filter(row => {
-        if (!row || !playbackIdentity(row)) return false;
-        if (isBlockedStream(row)) return false;
-        if (!isLanguageEligible(row)) return false;
-        return !config || config.webStreams !== 'disabled' || isDirectRow(row);
-      });
-      const deduped = dedupeByPlaybackIdentity(eligible, {
-        preferEvent: process.env.KAFKA_EVENT_FIRST_ENABLED === 'true'
-      });
-      return mixedKafkaFixture ? deduped : applyFixtureChannelFallback(deduped, match);
-    };
-    const priority1Keys = new Set(inFlight.filter(f => f.isPriority1).map(f => f.key));
-    const totalPriority1 = inFlight.filter(f => f.isPriority1).length;
-    const targetP1Quorum = Math.min(PRIORITY1_QUORUM, totalPriority1);
-    const priority1ReadyCount = (rows = publicationRows()) => new Set(rows
-      .filter(row => isDirectRow(row) && priority1Keys.has(row._sourceKey || row._cacheKey))
-      .map(row => row._sourceKey || row._cacheKey)).size;
-    const remainingBudget = () => Math.max(0, HARD_DEADLINE_MS - (Date.now() - resolutionStartedAt));
-    const observeUntil = (predicate) => {
-      let observing = true;
-      let check = null;
-      const promise = new Promise(resolve => {
-        check = () => { if (observing && predicate()) resolve(); };
-        for (const f of inFlight) {
-          if (!f.settled) f.promise.then(check, check);
-          f.listeners?.add(check);
-        }
-        check();
-      });
-      return {
-        promise,
-        stop() {
-          observing = false;
-          if (check) for (const f of inFlight) f.listeners?.delete(check);
-        }
-      };
-    };
-
-    const warmPriority1 = inFlight.filter(f => f.wasWarm);
-    if (targetP1Quorum > 0 && new Set(warmPriority1.map(f => f.key)).size >= targetP1Quorum) {
-      // has() is only a hint: expiry can turn that cheap read into a new mint.
-      // Return when enough actual direct results arrive, bounded even if another
-      // formerly warm key is still being refreshed.
-      const warm = observeUntil(() => {
-        if (inFlight.every(f => f.settled)) return true;
-        const eligible = publicationRows();
-        if (mixedKafkaFixture) {
-          if (inFlight.some(f => f.eventDiscovery && !f.settled) && !hasKafkaDirect(eligible)) return false;
-          return priority1ReadyCount(eligible) >= targetP1Quorum;
-        }
-        const hasEventProgress = hasVerifiedKafkaEvent(eligible);
-        if (inFlight.some(f => f.eventDiscovery && !f.settled) && !hasEventProgress) return false;
-        const effectiveP1Keys = hasEventProgress
-          ? new Set(inFlight.filter(f => f.isPriority1 && !f.isChannelSource).map(f => f.key))
-          : priority1Keys;
-        const effectiveTarget = Math.min(PRIORITY1_QUORUM, effectiveP1Keys.size);
-        const ready = new Set(eligible
-          .filter(row => isDirectRow(row) && effectiveP1Keys.has(row._sourceKey || row._cacheKey))
-          .map(row => row._sourceKey || row._cacheKey)).size;
-        return ready >= effectiveTarget;
-      });
-      await settleBefore(warm.promise, Math.min(SOFT_DEADLINE_MS, remainingBudget()), null);
-      warm.stop();
-    } else {
-      // One shared timer rather than a timer per source. Providers remain in
-      // flight after the response cutoff so their successful results warm cache.
-      await settleBefore(Promise.allSettled(inFlight.map(f => f.promise)), Math.min(SOFT_DEADLINE_MS, remainingBudget()), null);
     }
-    for (const f of inFlight) {
-      const rows = f.settled ? f.value : f.eventProgress;
-      if (Array.isArray(rows)) streams.push(...rows);
-    }
-    let lateCount = inFlight.filter(f => !f.settled).length;
+    return /youtube\.com|youtu\.be/i.test(external);
+  };
+  const isDirectRow = (row) => isYoutubeRow(row) ||
+    (typeof row.url === 'string' && row.url.length > 0 && !row.externalUrl && row.name !== 'Nuvio Web Player');
+  const publicationRows = () => {
+    const current = inFlight.flatMap(f => (f.settled && Array.isArray(f.value) ? f.value : []));
+    const prematch = suppressPreMatchTeamChannels(current, match);
+    const eligible = prematch.filter(row => {
+      if (!row || !playbackIdentity(row)) return false;
+      if (isBlockedStream(row)) return false;
+      if (!isLanguageEligible(row)) return false;
+      return !config || config.webStreams !== 'disabled' || isDirectRow(row);
+    });
+    return dedupeByPlaybackIdentity(eligible);
+  };
+  const priority1Keys = new Set(inFlight.filter(f => f.isPriority1).map(f => f.key));
+  const totalPriority1 = inFlight.filter(f => f.isPriority1).length;
+  const targetP1Quorum = Math.min(PRIORITY1_QUORUM, totalPriority1);
+  const priority1ReadyCount = (rows = publicationRows()) => new Set(rows
+    .filter(row => isDirectRow(row) && priority1Keys.has(row._sourceKey || row._cacheKey))
+    .map(row => row._sourceKey || row._cacheKey)).size;
+  const remainingBudget = () => Math.max(0, HARD_DEADLINE_MS - (Date.now() - resolutionStartedAt));
+  const observeUntil = (predicate) => {
+    let observing = true;
+    let check = null;
+    const promise = new Promise(resolve => {
+      check = () => { if (observing && predicate()) resolve(); };
+      for (const f of inFlight) {
+        if (!f.settled) f.promise.then(check, check);
+        f.listeners?.add(check);
+      }
+      check();
+    });
+    return {
+      promise,
+      stop() {
+        observing = false;
+        if (check) for (const f of inFlight) f.listeners?.delete(check);
+      }
+    };
+  };
 
-    // If no stream is available, or fewer than three distinct Priority-1
-    // sources succeeded, retain the bounded hard-window wait. Unsettled mirrors
-    // cannot stall a normal event once a playable Priority-1 quorum is ready.
-    const TV_CHANNEL_QUORUM = Number(process.env.TV_CHANNEL_QUORUM || 5);
-    const hasEventDiscovery = inFlight.some(f => f.eventDiscovery);
-    const readyToRespond = () => {
+  const warmPriority1 = inFlight.filter(f => f.wasWarm);
+  if (targetP1Quorum > 0 && new Set(warmPriority1.map(f => f.key)).size >= targetP1Quorum) {
+    // has() is only a hint: expiry can turn that cheap read into a new mint.
+    // Return when enough actual direct results arrive, bounded even if another
+    // formerly warm key is still being refreshed.
+    const warm = observeUntil(() => {
       if (inFlight.every(f => f.settled)) return true;
       const eligible = publicationRows();
-      if (eligible.length === 0) return false;
-      const withinSoftDeadline = (Date.now() - resolutionStartedAt) < SOFT_DEADLINE_MS;
-      if (mixedKafkaFixture) {
-        if (hasKafkaDirect(eligible)) {
-          if (!withinSoftDeadline) return true;
-          if (priority1ReadyCount(eligible) >= targetP1Quorum) return true;
-        }
-        if (inFlight.some(f => f.eventDiscovery && !f.settled)) return false;
-        const priority1Pending = inFlight.some(f => f.isPriority1 && !f.settled);
-        if (targetP1Quorum > 0 && priority1Pending && priority1ReadyCount(eligible) < targetP1Quorum) return false;
-        const inFlightSourceByKey = new Map(inFlight.map(f => [f.key, f.source]));
-        const getRowSource = (row) => row.source || row._source || row.sourceName || inFlightSourceByKey.get(row._cacheKey);
-        const hasHigherTierResolved = eligible.some(row => (SOURCE_PRIORITY[getRowSource(row)] || 99) <= 4);
-        const higherTierPending = inFlight.some(f => (SOURCE_PRIORITY[f.source] || 99) <= 4 && !f.settled);
-        if (!hasHigherTierResolved && higherTierPending && withinSoftDeadline) return false;
-        return !isTvChannel || eligible.filter(isDirectRow).length >= TV_CHANNEL_QUORUM;
-      }
-      const hasEventProgress = hasVerifiedKafkaEvent(eligible);
-      if (inFlight.some(f => f.eventDiscovery && !f.settled)) {
-        if (!hasEventProgress || withinSoftDeadline) return false;
-      }
-      const effectiveP1Keys = hasEventProgress
-        ? new Set(inFlight.filter(f => f.isPriority1 && !f.isChannelSource).map(f => f.key))
-        : priority1Keys;
-      const effectiveTargetP1Quorum = Math.min(PRIORITY1_QUORUM, effectiveP1Keys.size);
-      const effectiveP1Ready = hasEventProgress
-        ? new Set(eligible.filter(row => isDirectRow(row) && effectiveP1Keys.has(row._sourceKey || row._cacheKey)).map(row => row._sourceKey || row._cacheKey)).size
-        : priority1ReadyCount(eligible);
-      const priority1Pending = inFlight.some(f =>
-        f.isPriority1 && !f.settled && !(hasEventProgress && (f.eventDiscovery || f.isChannelSource)));
-      if (effectiveTargetP1Quorum > 0 && priority1Pending && effectiveP1Ready < effectiveTargetP1Quorum) return false;
-      const inFlightSourceByKey = new Map(inFlight.map(f => [f.key, f.source]));
-      const getRowSource = (row) => row.source || row._source || row.sourceName || inFlightSourceByKey.get(row._cacheKey);
-      const hasHigherTierResolved = eligible.some(row => (SOURCE_PRIORITY[getRowSource(row)] || 99) <= 4);
-      const higherTierPending = inFlight.some(f =>
-        (SOURCE_PRIORITY[f.source] || 99) <= 4 && !f.settled && !(hasEventProgress && (f.eventDiscovery || f.isChannelSource)));
-      if (!hasHigherTierResolved && higherTierPending && withinSoftDeadline) return false;
-      return !isTvChannel || eligible.filter(isDirectRow).length >= TV_CHANNEL_QUORUM;
-    };
-    const shouldWait = !readyToRespond() && inFlight.length > 0;
-    let timingWaitOutcome = 'no_wait';
+      return priority1ReadyCount(eligible) >= targetP1Quorum;
+    });
+    await settleBefore(warm.promise, Math.min(SOFT_DEADLINE_MS, remainingBudget()), null);
+    warm.stop();
+  } else {
+    // One shared timer rather than a timer per source. Providers remain in
+    // flight after the response cutoff so their successful results warm cache.
+    await settleBefore(Promise.allSettled(inFlight.map(f => f.promise)), Math.min(SOFT_DEADLINE_MS, remainingBudget()), null);
+  }
+  for (const f of inFlight) {
+    if (f.settled && Array.isArray(f.value)) streams.push(...f.value);
+  }
+  let lateCount = inFlight.filter(f => !f.settled).length;
 
-    if (shouldWait) {
-      let remaining = remainingBudget();
-      if (remaining > 0) {
-        // Re-evaluate publication eligibility whenever a source settles or reports progress.
-        const wait = observeUntil(readyToRespond);
-        const softRemaining = Math.max(0, (resolutionStartedAt + SOFT_DEADLINE_MS) - Date.now());
-        let waited = null;
-        if ((hasEventDiscovery || mixedKafkaFixture) && softRemaining > 0 && softRemaining < remaining) {
-          waited = await settleBefore(wait.promise, softRemaining, null);
-          if (waited === null && !readyToRespond()) {
-            remaining = remainingBudget();
-            waited = remaining > 0 ? await settleBefore(wait.promise, remaining, null) : null;
-          }
-        } else {
-          waited = await settleBefore(wait.promise, remaining, null);
-        }
-        wait.stop();
-        const eventStillIncomplete = inFlight.some(f => f.eventDiscovery && f.inconclusive);
-        timingWaitOutcome = (waited === null && !readyToRespond()) ||
-          (eventStillIncomplete && (Date.now() - resolutionStartedAt) >= HARD_DEADLINE_MS)
-          ? 'hard_wait_expired'
-          : 'wait_completed';
-      } else timingWaitOutcome = 'budget_exhausted';
-      streams.length = 0;
-      for (const f of inFlight) {
-        const rows = f.settled ? f.value : f.eventProgress;
-        if (Array.isArray(rows)) streams.push(...rows);
-      }
-      lateCount = inFlight.filter(f => !f.settled || (f.eventDiscovery && f.inconclusive)).length;
-    } else if (lateCount > 0) {
-      console.log(`[streams.js] Early return for ${matchId}: ${lateCount} source(s) still resolving (will be cached)`);
+  // If no stream is available, or fewer than three distinct Priority-1
+  // sources succeeded, retain the bounded hard-window wait. Unsettled mirrors
+  // cannot stall a normal event once a playable Priority-1 quorum is ready.
+  const TV_CHANNEL_QUORUM = Number(process.env.TV_CHANNEL_QUORUM || 5);
+  const readyToRespond = () => {
+    if (inFlight.every(f => f.settled)) return true;
+    const eligible = publicationRows();
+    if (eligible.length === 0) return false;
+    const withinSoftDeadline = (Date.now() - resolutionStartedAt) < SOFT_DEADLINE_MS;
+    const priority1Pending = inFlight.some(f => f.isPriority1 && !f.settled);
+    if (targetP1Quorum > 0 && priority1Pending && priority1ReadyCount(eligible) < targetP1Quorum) return false;
+    const inFlightSourceByKey = new Map(inFlight.map(f => [f.key, f.source]));
+    const getRowSource = (row) => row.source || row._source || row.sourceName || inFlightSourceByKey.get(row._cacheKey);
+    const hasHigherTierResolved = eligible.some(row => (SOURCE_PRIORITY[getRowSource(row)] || 99) <= 4);
+    const higherTierPending = inFlight.some(f => (SOURCE_PRIORITY[f.source] || 99) <= 4 && !f.settled);
+    if (!hasHigherTierResolved && higherTierPending && withinSoftDeadline) return false;
+    return !isTvChannel || eligible.filter(isDirectRow).length >= TV_CHANNEL_QUORUM;
+  };
+  const shouldWait = !readyToRespond() && inFlight.length > 0;
+  let timingWaitOutcome = 'no_wait';
+
+  if (shouldWait) {
+    let remaining = remainingBudget();
+    if (remaining > 0) {
+      // Re-evaluate publication eligibility whenever a source settles or reports progress.
+      const wait = observeUntil(readyToRespond);
+      const waited = await settleBefore(wait.promise, remaining, null);
+      wait.stop();
+      timingWaitOutcome = (waited === null && !readyToRespond())
+        ? 'hard_wait_expired'
+        : 'wait_completed';
+    } else timingWaitOutcome = 'budget_exhausted';
+    streams.length = 0;
+    for (const f of inFlight) {
+      if (f.settled && Array.isArray(f.value)) streams.push(...f.value);
     }
-    if (traceSink) {
-      for (const f of inFlight) {
-        if (!f.settled && !f.eventDiscovery) {
-          traceSink.emit({
-            source: f.source,
-            matchId: match.id,
-            candidateId: String(f.srcId || f.key),
-            stage: 'deadline',
-            reason: 'deadline_cutoff'
-          });
-        }
-      }
-    }
-    if (timingStream) {
-      const unsettled = inFlight.filter(f => !f.settled || (f.eventDiscovery && f.inconclusive)).length;
-      const reason = timingWaitOutcome === 'hard_wait_expired' || timingWaitOutcome === 'budget_exhausted' ? timingWaitOutcome :
-        unsettled === 0 ? 'all_settled' : timingWaitOutcome === 'wait_completed' ? 'priority_completed' : 'early_return';
-      try { timingRelations.endWindow(timingStream, inFlight.length, unsettled, reason); } catch (_) { /* diagnostic only */ }
-    }
-  } finally {
-    for (const unsub of progressUnsubs) unsub();
+    lateCount = inFlight.filter(f => !f.settled).length;
+  } else if (lateCount > 0) {
+    console.log(`[streams.js] Early return for ${matchId}: ${lateCount} source(s) still resolving (will be cached)`);
+  }
+  if (timingStream) {
+    const unsettled = inFlight.filter(f => !f.settled).length;
+    const reason = timingWaitOutcome === 'hard_wait_expired' || timingWaitOutcome === 'budget_exhausted' ? timingWaitOutcome :
+      unsettled === 0 ? 'all_settled' : timingWaitOutcome === 'wait_completed' ? 'priority_completed' : 'early_return';
+    try { timingRelations.endWindow(timingStream, inFlight.length, unsettled, reason); } catch (_) { /* diagnostic only */ }
   }
   // Withhold per-team 24/7 channels until the fixture is actually in its
   // playable window (see suppressPreMatchTeamChannels). Applied to the assembled
@@ -2672,30 +2083,12 @@ async function handleStream(type, id, config) {
     const languageAllowed = streams.filter((s) => isLanguageEligible(s));
     if (languageAllowed.length !== streams.length) {
       const droppedCount = streams.length - languageAllowed.length;
-      if (traceSink) {
-        for (const s of streams) {
-          if (s && s._kafkaCandidateId && !isLanguageEligible(s)) {
-            const cid = String(s._kafkaCandidateId);
-            const latest = traceSink.latestByCandidate.get(cid);
-            traceSink.emit({
-              fixtureId: match.id,
-              candidateId: cid,
-              stage: 'rejected',
-              reason: 'language_excluded',
-              attempt: latest?.attempt || 0
-            });
-          }
-        }
-      }
       streams.length = 0;
       streams.push(...languageAllowed);
       console.log(`[streams.js] Dropped ${droppedCount} stream(s) by language filter for ${matchId}`);
     }
   }
 
-  const verifiedCandidateIds = new Set(
-    streams.map(s => s && s._kafkaCandidateId).filter(Boolean).map(String)
-  );
   // Collapse duplicate streams that arise when several sources of one match
   // resolve to the same underlying clip (e.g. LiveTV's "Other Videos" siblings
   // are re-listed by every clip page). Keyed on the playable identity so real
@@ -2703,21 +2096,12 @@ async function handleStream(type, id, config) {
   // copy cannot suppress an eligible copy with the same playback identity.
   if (streams.length > 1) {
     const dedupedStreams = dedupeByPlaybackIdentity(streams, {
-      preferEvent: process.env.KAFKA_EVENT_FIRST_ENABLED === 'true',
       keepUnkeyed: true
     });
     if (dedupedStreams.length !== streams.length) {
       console.log(`[streams.js] Dropped ${streams.length - dedupedStreams.length} duplicate stream(s) for ${matchId}`);
       streams.length = 0;
       streams.push(...dedupedStreams);
-    }
-  }
-
-  if (!mixedKafkaFixture) {
-    const eventFiltered = applyFixtureChannelFallback(streams, match);
-    if (eventFiltered !== streams) {
-      streams.length = 0;
-      streams.push(...eventFiltered);
     }
   }
 
@@ -2761,7 +2145,7 @@ async function handleStream(type, id, config) {
     let providerName = NICE_NAMES[s._source] ||
       (s._source ? (s._source.charAt(0).toUpperCase() + s._source.slice(1)) : null) ||
       NICE_NAMES[Object.keys(NICE_NAMES).find(k => sTitleLower.includes(k))] ||
-      'Streamed.pk';
+      'Stream';
 
     if (s._source === 'vavoo' || sTitleLower.includes('vavoo')) providerName = 'Vavoo';
     else if (s._source === 'cdnlive' || sTitleLower.includes('cdnlive')) providerName = 'CDNLiveTV';
@@ -2899,9 +2283,7 @@ async function handleStream(type, id, config) {
 
     const partDisplay = partLabel ? ` | 🎬 ${partLabel}` : '';
     const channelDisplay = channelName ? ` | 📺 ${channelName}${countryTag}${backupTag}${timeshiftTag}` : `${backupTag}${timeshiftTag}`;
-    const displayProviderName = (mixedKafkaFixture && (s._source === 'kafka' || s.sourceName === 'kafka'))
-      ? (s._kafkaMatchMode === 'event' ? 'Kafka · Event' : 'Kafka · Channel')
-      : providerName;
+    const displayProviderName = providerName;
     s.title = `${icon} ${displayProviderName}${serverBadge}${partDisplay}${channelDisplay}\n📺 Quality: ${quality}${bitrateText}${viewersText}${speedText}`;
     
     // Add behaviorHints to group streams and handle CORS for direct streams
@@ -2946,7 +2328,6 @@ async function handleStream(type, id, config) {
         // Direct unproxied m3u8 stream needing player-level header injection
         let referer = '';
         if (providerName === 'DaddyLive') referer = 'https://thedaddy.li/';
-        else if (providerName === 'Streamed.pk') referer = 'https://embed.st/';
         else if (providerName === 'CDNLiveTV') referer = 'https://cdnlivetv.tv/';
         else if (providerName === 'StreamSports99' || providerName === 'StreamSports') referer = 'https://streamsports99.fun/';
         else if (providerName === 'DamiTV') referer = 'https://damitv.st/';
@@ -3007,46 +2388,9 @@ async function handleStream(type, id, config) {
   // config.liveLanguages (or legacy config.languages), in order -> unknown ->
   // other known languages. With no config that is exactly the old
   // English -> unknown -> other ordering; see LanguagePriorityService.
-  streams.sort((a, b) => compareStreams(a, b, languagePriorities, explicitLanguagePreference, { mixedKafkaFixture }));
+  streams.sort((a, b) => compareStreams(a, b, languagePriorities, explicitLanguagePreference));
 
-  if (traceSink) {
-    const publishedCandidateIds = new Set(
-      streams.map(s => s && s._kafkaCandidateId).filter(Boolean).map(String)
-    );
-    for (const candidateId of publishedCandidateIds) {
-      const latest = traceSink.latestByCandidate.get(candidateId);
-      traceSink.emit({
-        fixtureId: match.id,
-        candidateId,
-        stage: 'published',
-        reason: 'published',
-        attempt: latest?.attempt || 0
-      });
-    }
-    for (const candidateId of verifiedCandidateIds) {
-      if (publishedCandidateIds.has(candidateId)) continue;
-      const latest = traceSink.latestByCandidate.get(candidateId);
-      traceSink.emit({
-        fixtureId: match.id,
-        candidateId,
-        stage: 'rejected',
-        reason: 'url_deduplicated',
-        attempt: latest?.attempt || 0
-      });
-    }
-    for (const [candidateId, latest] of traceSink.latestByCandidate.entries()) {
-      if (publishedCandidateIds.has(candidateId)) continue;
-      if (latest.stage === 'queued' || latest.stage === 'probe_started' || latest.stage === 'retry_scheduled') {
-        traceSink.emit({
-          fixtureId: match.id,
-          candidateId,
-          stage: 'rejected',
-          reason: 'response_cutoff',
-          attempt: latest.attempt
-        });
-      }
-    }
-  }
+
 
   // Pinned donation link: unshifted to index 0 so it appears at the top of every match
   const donationUrl = process.env.DONATION_URL || '/donate';
@@ -3176,7 +2520,6 @@ module.exports = {
   parseMediaSequenceAndDuration,
   formatChannelStreamTitle,
   isChannelFallbackSource,
-  applyFixtureChannelFallback,
   KNOWN_LIVE_SOURCES,
   KNOWN_REPLAY_SOURCES,
   KNOWN_FALLBACKS,

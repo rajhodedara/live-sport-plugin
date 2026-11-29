@@ -65,74 +65,24 @@ describe('ProviderHealthService', () => {
 
   test('records auxiliary index health and enrichment counts', () => {
     const service = new ProviderHealthService();
-    const kafka = provider('Kafka', { sourceName: 'kafka' });
+    const aux = provider('Auxiliary', { sourceName: 'aux' });
 
-    service.recordAuxiliaryResult(kafka, {
+    service.recordAuxiliaryResult(aux, {
       itemCount: 12,
       durationMs: 18.7,
-      note: 'Kafka sports channel index ready'
+      note: 'Auxiliary sports channel index ready'
     });
-    service.recordEnrichment(kafka, { enrichedFixtures: 3, totalSourcesAttached: 5 });
+    service.recordEnrichment(aux, { enrichedFixtures: 3, totalSourcesAttached: 5 });
 
     expect(service.snapshot().providers[0]).toMatchObject({
-      id: 'kafka',
+      id: 'aux',
       state: 'healthy',
       matchCount: 12,
       durationMs: 19,
       enrichedFixtures: 3,
       attachedSources: 5,
-      note: 'Kafka sports channel index ready'
+      note: 'Auxiliary sports channel index ready'
     });
-  });
-
-  test('accumulates Kafka event-first playback and search metrics with snapshot isolation', () => {
-    const service = new ProviderHealthService();
-
-    service.recordKafkaPlayback({
-      discovered: 8,
-      localHits: 3,
-      sqliteHits: 2,
-      upstreamSearches: 1,
-      sharedSearches: 4,
-      attempts: 3,
-      verified: 1,
-      reason: 'exhausted',
-      searchStats: { requests: 1, sweepRequests: 0, shared: 4 }
-    });
-    service.recordKafkaPlayback({
-      discovered: 9,
-      localHits: 2,
-      sqliteHits: 2,
-      upstreamSearches: 0,
-      sharedSearches: 0,
-      attempts: 9,
-      verified: 4,
-      reason: 'complete',
-      searchStats: { requests: 1, sweepRequests: 0, shared: 4 }
-    });
-    service.recordKafkaSearchStats({ requests: 5, sweepRequests: 4, shared: 6 });
-
-    const snap = service.snapshot();
-    const kafka = snap.providers.find((item) => item.id === 'kafka');
-    expect(kafka.eventPlayback).toEqual({
-      mints: 2,
-      discovered: 17,
-      localHits: 5,
-      sqliteHits: 4,
-      upstreamSearches: 1,
-      sharedSearches: 4,
-      attempts: 12,
-      verified: 5,
-      stops: { exhausted: 1, complete: 1 },
-      searchTotals: { requests: 5, sweepRequests: 4, shared: 6 }
-    });
-
-    const serialized = JSON.stringify(snap);
-    expect(serialized).not.toContain('http');
-    expect(serialized).not.toContain('manifest.json');
-
-    snap.providers.find((item) => item.id === 'kafka').eventPlayback.stops.complete = 99;
-    expect(service.snapshot().providers.find((item) => item.id === 'kafka').eventPlayback.stops.complete).toBe(1);
   });
 
   test('reports sync lifecycle and returns isolated snapshots', () => {

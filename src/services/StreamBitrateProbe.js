@@ -1,6 +1,6 @@
 'use strict';
 
-// Kafka (Trex) serves single-variant HLS playlists: no #EXT-X-STREAM-INF, so
+// Single-variant HLS playlists have no #EXT-X-STREAM-INF, so
 // there is no RESOLUTION or BANDWIDTH to read. The only honest source of a
 // quality label is the segment the player itself would fetch: its byte size
 // over its EXTINF duration is the real bitrate.

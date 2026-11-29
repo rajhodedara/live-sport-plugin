@@ -544,8 +544,8 @@ const sourceIdentityKey = (s) => [
 ].join('\u0000');
 
 class MatchAggregator {
-  constructor({ timStreamsProvider, cdnLiveProvider, streamSports99Provider, streamedPkProvider, cacheService, yamlProviders, replayzoneProvider, daddyLiveProvider, teamLogoService, liveTvProvider, damiTvProvider, ppvStProvider, soccerFullProvider, basketballVideoProvider, nflVideoProvider, skTechProvider, fullRacesProvider, hockeyReplaysProvider, mlbLiveProvider, vavooProvider, ak47LiveProvider, scorezoneProvider, pitSportProvider, sportsBiteProvider, sportzxProvider, roxiestreamsProvider, providerHealthService, broadcasterMatchService, movieboxSportsProvider, movieboxTvProvider, kafkaProvider } = {}) {
-    this.providers = [...((timStreamsProvider && (typeof timStreamsProvider.isEnabled !== 'function' || timStreamsProvider.isEnabled())) ? [timStreamsProvider] : []), streamedPkProvider, cdnLiveProvider, ...(yamlProviders || []), replayzoneProvider, ...(liveTvProvider ? [liveTvProvider] : []), ...(daddyLiveProvider ? [daddyLiveProvider] : []), ...((damiTvProvider && typeof damiTvProvider.isEnabled === 'function' && !damiTvProvider.isEnabled()) ? [] : (damiTvProvider ? [damiTvProvider] : [])), ...(ppvStProvider ? [ppvStProvider] : []), ...(soccerFullProvider ? [soccerFullProvider] : []), ...(basketballVideoProvider ? [basketballVideoProvider] : []), ...(nflVideoProvider ? [nflVideoProvider] : []), ...(skTechProvider ? [skTechProvider] : []), ...(fullRacesProvider ? [fullRacesProvider] : []), ...(hockeyReplaysProvider ? [hockeyReplaysProvider] : []), ...(mlbLiveProvider ? [mlbLiveProvider] : []), ...(vavooProvider ? [vavooProvider] : []), ...(ak47LiveProvider ? [ak47LiveProvider] : []), ...((scorezoneProvider && typeof scorezoneProvider.isEnabled === 'function' && !scorezoneProvider.isEnabled()) ? [] : (scorezoneProvider ? [scorezoneProvider] : [])), ...((pitSportProvider && (typeof pitSportProvider.isEnabled !== 'function' || pitSportProvider.isEnabled())) ? [pitSportProvider] : []), ...(sportsBiteProvider ? [sportsBiteProvider] : []), ...(sportzxProvider ? [sportzxProvider] : []), ...(roxiestreamsProvider ? [roxiestreamsProvider] : []), ...(movieboxSportsProvider ? [movieboxSportsProvider] : []), ...(movieboxTvProvider ? [movieboxTvProvider] : [])];
+  constructor({ timStreamsProvider, cdnLiveProvider, streamSports99Provider, cacheService, yamlProviders, replayzoneProvider, daddyLiveProvider, teamLogoService, liveTvProvider, damiTvProvider, ppvStProvider, soccerFullProvider, basketballVideoProvider, nflVideoProvider, skTechProvider, fullRacesProvider, hockeyReplaysProvider, mlbLiveProvider, vavooProvider, ak47LiveProvider, scorezoneProvider, pitSportProvider, sportsBiteProvider, sportzxProvider, roxiestreamsProvider, providerHealthService, broadcasterMatchService, movieboxSportsProvider, movieboxTvProvider } = {}) {
+    this.providers = [...((timStreamsProvider && (typeof timStreamsProvider.isEnabled !== 'function' || timStreamsProvider.isEnabled())) ? [timStreamsProvider] : []), cdnLiveProvider, ...(yamlProviders || []), replayzoneProvider, ...(liveTvProvider ? [liveTvProvider] : []), ...(daddyLiveProvider ? [daddyLiveProvider] : []), ...((damiTvProvider && typeof damiTvProvider.isEnabled === 'function' && !damiTvProvider.isEnabled()) ? [] : (damiTvProvider ? [damiTvProvider] : [])), ...(ppvStProvider ? [ppvStProvider] : []), ...(soccerFullProvider ? [soccerFullProvider] : []), ...(basketballVideoProvider ? [basketballVideoProvider] : []), ...(nflVideoProvider ? [nflVideoProvider] : []), ...(skTechProvider ? [skTechProvider] : []), ...(fullRacesProvider ? [fullRacesProvider] : []), ...(hockeyReplaysProvider ? [hockeyReplaysProvider] : []), ...(mlbLiveProvider ? [mlbLiveProvider] : []), ...(vavooProvider ? [vavooProvider] : []), ...(ak47LiveProvider ? [ak47LiveProvider] : []), ...((scorezoneProvider && typeof scorezoneProvider.isEnabled === 'function' && !scorezoneProvider.isEnabled()) ? [] : (scorezoneProvider ? [scorezoneProvider] : [])), ...((pitSportProvider && (typeof pitSportProvider.isEnabled !== 'function' || pitSportProvider.isEnabled())) ? [pitSportProvider] : []), ...(sportsBiteProvider ? [sportsBiteProvider] : []), ...(sportzxProvider ? [sportzxProvider] : []), ...(roxiestreamsProvider ? [roxiestreamsProvider] : []), ...(movieboxSportsProvider ? [movieboxSportsProvider] : []), ...(movieboxTvProvider ? [movieboxTvProvider] : [])];
     this.timStreamsProvider = timStreamsProvider;
     this.pitSportProvider = pitSportProvider;
     this.streamSports99Provider = streamSports99Provider;
@@ -554,11 +554,9 @@ class MatchAggregator {
     this.providerHealthService = providerHealthService;
     this.vavooProvider = vavooProvider;
     this.broadcasterMatchService = broadcasterMatchService;
-    this.kafkaProvider = kafkaProvider;
     if (this.providerHealthService) {
       this.providerHealthService.registerProviders([
-        ...this.providers,
-        ...(kafkaProvider ? [kafkaProvider] : [])
+        ...this.providers
       ]);
     }
   }
@@ -658,110 +656,6 @@ class MatchAggregator {
 
     if (enrichedCount > 0) {
       console.log(`[MatchAggregator] Injected Vavoo 1080p broadcast feeds into ${enrichedCount} live fixture(s).`);
-    }
-  }
-
-  /**
-   * Enriches live/upcoming sports fixtures with Kafka broadcast sources by matching
-   * broadcaster channel names against the allowlisted Kafka sports catalog index.
-   *
-   * @param {Array<Object>} matches
-   */
-  _enrichMatchesWithKafka(matches) {
-    if (!this.kafkaProvider || typeof this.kafkaProvider.createSource !== 'function' || !Array.isArray(matches)) {
-      return;
-    }
-    if (this.kafkaProvider.configured === false) {
-      return;
-    }
-
-    const coverageReady = Boolean(
-      typeof this.kafkaProvider.isCoverageReady === 'function' && this.kafkaProvider.isCoverageReady()
-    );
-    const now = Date.now();
-    const liveWindowMs = 14 * 3600 * 1000;
-    const byMode = { event: 0, team: 0, label: 0 };
-    let enrichedFixtures = 0;
-    let totalSourcesAttached = 0;
-
-    for (const match of matches) {
-      if (!match || !Array.isArray(match.sources)) continue;
-      const eventEligible = this.kafkaProvider.isEventFixtureEligible?.(match, now);
-      // Without catalog coverage a fixture needs a broadcaster label to match.
-      if (match.sources.length === 0 && !coverageReady && !eventEligible) continue;
-      // Do not inject into VOD replays or finished fixtures
-      if (match.isReplay || (match.id && (match.id.startsWith('rz_') || match.id.startsWith('bv_') || match.id.startsWith('nfl_') || match.id.startsWith('sf_') || match.id.startsWith('fr_') || match.id.startsWith('hr_')))) continue;
-      if (['finished', 'ended'].includes(String(match.status || '').toLowerCase())) continue;
-      const kickoff = _parseEventDate(match.date);
-      if (kickoff > 0 && now > kickoff + liveWindowMs && !eventEligible) continue;
-
-      const candidates = [];
-      for (const src of match.sources) {
-        if (!src) continue;
-        const candidateName = src.channelName || src.channel_name || src.channel;
-        if (candidateName && typeof candidateName === 'string' && candidateName.trim()) {
-          candidates.push({
-            name: candidateName.trim(),
-            context: {
-              group: src.group,
-              country: src.country,
-              countryCode: src.countryCode
-            }
-          });
-        }
-      }
-
-      if (candidates.length === 0 && !coverageReady && !eventEligible) continue;
-
-      const existingKafkaIds = new Set(
-        match.sources
-          .filter(s => s && s.source === 'kafka')
-          .map(s => s.id)
-      );
-
-      let injectedForMatch = 0;
-
-      // An eligible fixture can use cached search results even without a catalog DB.
-      if (coverageReady || eventEligible) {
-        const coverageSources = this.kafkaProvider.createSourcesForFixture(match, { now }) || [];
-        for (const source of coverageSources) {
-          if (!source || !source.id || existingKafkaIds.has(source.id)) continue;
-          existingKafkaIds.add(source.id);
-          match.sources.push(source);
-          injectedForMatch++;
-          totalSourcesAttached++;
-          const mode = source.matchMode === 'event' || source.matchMode === 'team' ? source.matchMode : 'label';
-          byMode[mode] += 1;
-        }
-      }
-
-      for (const cand of candidates) {
-        const kafkaSource = this.kafkaProvider.createSource(cand.name, cand.context);
-        if (kafkaSource && kafkaSource.id && !existingKafkaIds.has(kafkaSource.id)) {
-          existingKafkaIds.add(kafkaSource.id);
-          match.sources.push(kafkaSource);
-          injectedForMatch++;
-          totalSourcesAttached++;
-          byMode.label += 1;
-        }
-      }
-
-      if (injectedForMatch > 0) {
-        enrichedFixtures++;
-      }
-    }
-
-    if (enrichedFixtures > 0) {
-      console.log('[MatchAggregator] Injected ' + totalSourcesAttached + ' Kafka source(s) into ' + enrichedFixtures +
-        ' live fixture(s) (event ' + byMode.event + ', team ' + byMode.team + ', label ' + byMode.label + ').');
-    }
-
-    if (this.providerHealthService && typeof this.providerHealthService.recordEnrichment === 'function') {
-      this.providerHealthService.recordEnrichment(this.kafkaProvider, {
-        enrichedFixtures,
-        totalSourcesAttached,
-        byMode
-      });
     }
   }
 
@@ -1557,14 +1451,9 @@ class MatchAggregator {
         }
 
         // Reconcile kickoff date: if existing date is missing or 0, adopt incoming date.
-        // Also prefer high-precision epoch ms from dedicated event providers (e.g. streamedpk)
-        // over coarse dates.
         const existingDateMs = _parseEventDate(existing.date);
         const incomingDateMs = _parseEventDate(match.date);
         if ((!existingDateMs || existingDateMs <= 0) && incomingDateMs > 0) {
-          existing.date = match.date;
-          finalPres[idx].date = incomingDateMs;
-        } else if (existingDateMs > 0 && incomingDateMs > 0 && match.sources && match.sources.some(s => s.source === 'streamedpk')) {
           existing.date = match.date;
           finalPres[idx].date = incomingDateMs;
         }
@@ -1714,17 +1603,6 @@ class MatchAggregator {
       }
       return true;
     });
-
-    // Start Kafka sports catalog index refresh in parallel with provider fan-out
-    const kafkaRefreshStartedAt = Date.now();
-    let kafkaRefreshErrorKind = null;
-    const kafkaRefreshPromise = (this.kafkaProvider && this.kafkaProvider.configured !== false && typeof this.kafkaProvider.refreshIndex === 'function')
-      ? this.kafkaProvider.refreshIndex().catch(err => {
-          kafkaRefreshErrorKind = String(err && (err.code || err.name) || 'Error').replace(/[^a-z0-9_.-]/gi, '').slice(0, 80);
-          console.warn('[MatchAggregator] kafkaProvider.refreshIndex failed:', kafkaRefreshErrorKind);
-          return null;
-        })
-      : Promise.resolve(null);
 
     const freshBatches = [];
     if (process.env.LOW_MEMORY_MODE === 'true') {
@@ -1900,19 +1778,6 @@ class MatchAggregator {
 
     console.log(`[MatchAggregator] Sync complete. Merged ${activeMatches.length} active events.`);
 
-    // Search the live window for Trex event channels in parallel with the
-    // enrichment passes below. A failure costs event feeds, never the sync.
-    const kafkaSweepPromise =
-      this.kafkaProvider &&
-      this.kafkaProvider.configured !== false &&
-      typeof this.kafkaProvider.sweepEvents === 'function' &&
-      (process.env.KAFKA_EVENT_FIRST_ENABLED === 'true' || this.kafkaProvider.isCoverageReady?.())
-        ? this.kafkaProvider.sweepEvents(activeMatches, { maxSearches: 20 }).catch(err => {
-            const kind = String((err && (err.code || err.name)) || 'Error').replace(/[^a-z0-9_.-]/gi, '').slice(0, 80);
-            console.warn('[MatchAggregator] kafkaProvider.sweepEvents failed:', kind);
-            return 0;
-          })
-        : Promise.resolve(0);
     // ── Provider carry-forward ──────────────────────────────────────────────
     // The cache below is written whenever ANY provider succeeded, so a single
     // provider that blips silently loses every one of its rows. DaddyLive is the
@@ -2138,28 +2003,6 @@ class MatchAggregator {
 
       // Enrich active fixtures with high-definition 1080p Vavoo broadcast feeds
       this._enrichMatchesWithBroadcasters(activeMatches);
-
-      // Await parallel Kafka index refresh and enrich fixtures with allowlisted Kafka sports channels
-      await kafkaRefreshPromise;
-      if (this.kafkaProvider && this.kafkaProvider.configured !== false && this.providerHealthService && typeof this.providerHealthService.recordAuxiliaryResult === 'function') {
-        const providerReportedError = this.kafkaProvider.lastRefreshSucceeded === false
-          ? this.kafkaProvider.lastRefreshErrorKind
-          : kafkaRefreshErrorKind;
-        this.providerHealthService.recordAuxiliaryResult(this.kafkaProvider, {
-          itemCount: this.kafkaProvider.lastIndexedChannelCount,
-          durationMs: Date.now() - kafkaRefreshStartedAt,
-          error: providerReportedError ? new Error(providerReportedError) : null,
-          note: providerReportedError ? 'Kafka channel index refresh failed; last-good index retained' : 'Kafka sports channel index ready'
-        });
-      }
-      const sweptFixtures = await kafkaSweepPromise;
-      if (sweptFixtures > 0) {
-        console.log('[MatchAggregator] Event search found feeds for ' + sweptFixtures + ' live fixture(s).');
-      }
-      if (this.kafkaProvider?.eventSearch?.stats && this.providerHealthService && typeof this.providerHealthService.recordKafkaSearchStats === 'function') {
-        this.providerHealthService.recordKafkaSearchStats(this.kafkaProvider.eventSearch.stats);
-      }
-      this._enrichMatchesWithKafka(activeMatches);
 
       this.cacheService.setMatches(activeMatches);
       if (this.providerHealthService) {

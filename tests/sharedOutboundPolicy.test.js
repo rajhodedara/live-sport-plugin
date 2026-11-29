@@ -132,6 +132,18 @@ test('DamiTV with WARP uses native vanilla profile and does not fall back to Und
   }
 });
 
+test('SportsBite routes through WARP_PROXY_URL when configured and honors explicit null override', async () => {
+  process.env.WARP_PROXY_URL = 'socks5://127.0.0.1:40000';
+  const nativeFetch = jest.fn(async () => result(200));
+  const fallbackFetch = jest.fn();
+  const fetch = createSharedOutboundFetch({ nativeFetch, fallbackFetch });
+  await fetch('https://sportsbite.org/api/forestgump/matches');
+  expect(nativeFetch.mock.calls[0][1]).toMatchObject({ profile: 'vanilla', proxyUrl: 'socks5://127.0.0.1:40000' });
+  await fetch('https://sportsbite.org/api/forestgump/matches', { proxyUrl: null });
+  expect(nativeFetch.mock.calls[1][1]).toMatchObject({ profile: 'chrome', proxyUrl: null });
+  expect(fallbackFetch).not.toHaveBeenCalled();
+});
+
 test('routes sportsbite.org and subdomains through WARP_PROXY_URL when configured', () => {
   process.env.WARP_PROXY_URL = 'socks5://127.0.0.1:40000';
   expect(isSportsbiteTarget('https://sportsbite.org/api/forestgump/matches')).toBe(true);

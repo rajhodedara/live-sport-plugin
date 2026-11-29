@@ -123,11 +123,9 @@ const FAMOUS_CLUBS = [
 ];
 
 /**
- * Sources that carry mainstream fixtures. Streamed.pk is the only provider the
- * user identified as supplying them; DaddyLive and StreamSports99 mix
- * mainstream with local content, so they are judged on league/title instead.
+ * Sources that carry mainstream fixtures.
  */
-const MAINSTREAM_SOURCE_IDS = new Set(['streamedpk']);
+const MAINSTREAM_SOURCE_IDS = new Set();
 
 /**
  * Categories that are major-league by construction: the overwhelming majority

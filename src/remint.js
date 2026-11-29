@@ -6,7 +6,6 @@
  */
 const container = require('./container');
 const { sourceOfRck } = require('./services/ManifestDiag');
-const { normalizeKickoffMs, parseKafkaEventCandidateKey } = require('./services/KafkaEventPlayback');
 
 // ─── Silent upstream-token re-mint ──────────────────────────────────
 // Proxied stream URLs embed a time-limited upstream token. When it expires the
@@ -90,8 +89,8 @@ function mergeRemintedUrl(heldUrl, freshUrl, rck = '') {
       return merged.toString();
     }
 
-    // 3. Streamed.pk / embed.st: Path-token replacement mechanism
-    if (provider === 'streamedpk' || provider === 'embedst' || fresh.pathname.includes('/rtmp/stream/')) {
+    // 3. embed.st: Path-token replacement mechanism
+    if (provider === 'embedst' || fresh.pathname.includes('/rtmp/stream/')) {
       const freshBase = fresh.pathname.replace(/\/playlist\.m3u8.*$/, '');
       const heldSuffix = held.pathname.includes('/rtmp/stream/')
         ? held.pathname.split(/\/rtmp\/stream\/[^/]+\/\d+\/?/)[1]
@@ -142,8 +141,8 @@ function getRemintCacheKey(rck, url) {
       if (bt) return `${rck}:${bt[1].toLowerCase()}`;
     }
 
-    // 3. Streamed.pk / embed.st: Stable key based on stream number
-    if (provider === 'streamedpk' || provider === 'embedst' || u.pathname.includes('/rtmp/stream/')) {
+    // 3. embed.st: Stable key based on stream number
+    if (provider === 'embedst' || u.pathname.includes('/rtmp/stream/')) {
       const spk = u.pathname.match(/\/rtmp\/stream\/[^/]+\/(\d+)\//i);
       if (spk) return `${rck}:${spk[1]}`;
     }
@@ -220,51 +219,9 @@ async function attemptRemintInner(rck, heldUrl, startedAt) {
       : (_cs.getMatches ? _cs.getMatches() : []);
     let resolved = null;
 
-    const eventKey = parseKafkaEventCandidateKey(rck);
-    if (!eventKey && rck.includes(':event-v4:')) return null;
-
-    if (eventKey) {
-      const match = matches.find(m => m && String(m.id) === eventKey.fixtureId) ||
-        (_cs.findMatch ? _cs.findMatch(eventKey.fixtureId) : null);
-      if (!match) return null;
-      if (normalizeKickoffMs(match.date) !== eventKey.kickoffMs) return null;
-
-      const attached = (match.sources || []).find(s =>
-        s && s.source === 'kafka' && String(s.id) === eventKey.candidateId);
-      if (attached) {
-        resolved = { match, src: { ...attached } };
-      } else {
-        let kafkaProvider = null;
-        try { kafkaProvider = container.resolve('kafkaProvider'); } catch (_) {}
-        if (!kafkaProvider) return null;
-        const catalogHits = (typeof kafkaProvider.catalogStore?.findEvents === 'function'
-          ? kafkaProvider.catalogStore.findEvents(match)
-          : []) || [];
-        const cachedHits = (typeof kafkaProvider.eventSearch?.cachedFor === 'function'
-          ? kafkaProvider.eventSearch.cachedFor(match)
-          : []) || [];
-        let localCandidates = [...catalogHits, ...cachedHits];
-        if (localCandidates.length === 0 && typeof kafkaProvider.eventCandidates === 'function') {
-          localCandidates = (await kafkaProvider.eventCandidates(match, { upstream: false })) || [];
-        }
-        const matched = localCandidates.find(c => c && String(c.id) === eventKey.candidateId);
-        if (!matched) return null;
-        resolved = {
-          match,
-          src: {
-            source: 'kafka',
-            id: String(matched.id),
-            channelName: matched.name || matched.channelName || eventKey.candidateId,
-            matchMode: 'event',
-            ...(matched.country ? { country: matched.country } : {}),
-            ...(matched.language ? { language: matched.language } : {})
-          }
-        };
-      }
-    } else {
-      const candidates = rckCandidates(rck);
-      if (candidates.length === 0) return null;
-      for (const c of candidates) {
+    const candidates = rckCandidates(rck);
+    if (candidates.length === 0) return null;
+    for (const c of candidates) {
         const match = matches.find(m => m && m.id === c.matchId);
         if (!match) continue;
         const src = (match.sources || []).find(s => {
@@ -288,7 +245,6 @@ async function attemptRemintInner(rck, heldUrl, startedAt) {
         resolved = { match, src: remintSrcCandidate };
         break;
       }
-    }
     if (!resolved) return null;
 
     const { resolveSource } = require('./streams');
@@ -359,8 +315,8 @@ async function attemptRemintInner(rck, heldUrl, startedAt) {
           }
         }
 
-        // 3. Streamed.pk / embed.st: Match by stream number
-        if (provider === 'streamedpk' || provider === 'embedst' || heldPath.includes('/rtmp/stream/')) {
+        // 3. embed.st: Match by stream number
+        if (provider === 'embedst' || heldPath.includes('/rtmp/stream/')) {
           const spkMatch = heldPath.match(/\/rtmp\/stream\/[^/]+\/(\d+)\//i);
           if (spkMatch) {
             const streamNum = spkMatch[1];

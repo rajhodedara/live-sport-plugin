@@ -13,7 +13,6 @@ const CdnLiveProvider = require('./providers/CdnLiveProvider');
 const StreamSports99Provider = require('./providers/StreamSports99Provider');
 const EmbedIndiaProvider = require('./providers/EmbedIndiaProvider');
 const EmbedStProvider = require('./providers/EmbedStProvider');
-const StreamedPkProvider = require('./providers/StreamedPkProvider');
 const DaddyLiveProvider = require('./providers/DaddyLiveProvider');
 const LiveTVProvider = require('./providers/LiveTVProvider');
 const DamiTvProvider = require('./providers/DamiTvProvider');
@@ -42,9 +41,6 @@ const SportzXProvider = require('./providers/SportzXProvider');
 const RoxieStreamsProvider = require('./providers/RoxieStreamsProvider');
 const MovieBoxSportsProvider = require('./providers/MovieBoxSportsProvider');
 const MovieBoxTVProvider = require('./providers/MovieBoxTVProvider');
-const KafkaProvider = require('./providers/KafkaProvider');
-const { TrexCatalogStore } = require('./services/TrexCatalogStore');
-const { TrexEventSearch } = require('./services/TrexEventSearch');
 const ProviderHealthService = require('./services/ProviderHealthService');
 const BroadcasterMatchService = require('./services/BroadcasterMatchService');
 const DashToHlsService = require('./services/DashToHlsService');
@@ -78,10 +74,6 @@ container.register({
   // Self-healing iframe-domain knowledge base (DaddyLive family). Singleton so
   // runtime discoveries accumulate for the process lifetime.
   iframeDomainRegistry: asValue(new IframeDomainRegistry()),
-  // Trex catalog coverage: the store opens the SQLite catalog lazily and the
-  // event search owns its own cache, so both are safe singletons.
-  trexCatalogStore: asFunction(() => new TrexCatalogStore()).singleton(),
-  trexEventSearch: asFunction(() => new TrexEventSearch()).singleton(),
   usageStatsService: asFunction(() => new UsageStatsService()).singleton()
 });
 
@@ -97,7 +89,6 @@ container.register({
   streamSports99Provider: asClass(StreamSports99Provider).singleton(),
   embedIndiaProvider: asClass(EmbedIndiaProvider).singleton(),
   embedStProvider: asClass(EmbedStProvider).singleton(),
-  streamedPkProvider: asClass(StreamedPkProvider).singleton(),
   daddyLiveProvider: asClass(DaddyLiveProvider).singleton(),
   liveTvProvider: asClass(LiveTVProvider).singleton(),
   damiTvProvider: asClass(DamiTvProvider).singleton(),
@@ -118,10 +109,6 @@ container.register({
   roxiestreamsProvider: asClass(RoxieStreamsProvider).singleton(),
   movieboxSportsProvider: asClass(MovieBoxSportsProvider).singleton(),
   movieboxTvProvider: asClass(MovieBoxTVProvider).singleton(),
-  kafkaProvider: asClass(KafkaProvider).singleton().inject(() => ({
-    catalogStore: container.resolve('trexCatalogStore'),
-    eventSearch: container.resolve('trexEventSearch')
-  })),
   yamlProviders: asValue(yamlProviders)
 });
 

@@ -32,8 +32,6 @@
 /** Canonical key for the mandatory top language. */
 const ENGLISH = 'english';
 
-const { resolutionFromBitrate } = require('./StreamBitrateProbe');
-
 /** Stream names handleStream assigns; a direct stream outranks a web fallback. */
 const DIRECT_STREAM_NAME = '⚡ Direct Stream';
 
@@ -340,31 +338,6 @@ function getVavooClusterRank(stream) {
  *   8. CDN tier: clean direct CDN before cloaked/worker streams
  *   9. rankScore = score*0.8 + speedScore*0.2
  */
-function kafkaPlaybackRank(row) {
-  if (row?._source !== 'kafka' && row?.sourceName !== 'kafka') return 3;
-  if (row._kafkaMatchMode === 'event') return 0;
-  return row._kafkaMatchMode === 'team' ? 2 : 1;
-}
-
-function kafkaConfidenceGroup(row) {
-  if (row?._kafkaMatchMode === 'event' || row?._kafkaMatchMode === 'label') return 0;
-  return 1;
-}
-
-function kafkaQualityHeight(row) {
-  if (!row) return 0;
-  if (Number.isFinite(row._kafkaVerifiedHeight) && row._kafkaVerifiedHeight > 0) {
-    return row._kafkaVerifiedHeight;
-  }
-  if (Number.isFinite(row._kafkaMeasuredBitrateBps) && row._kafkaMeasuredBitrateBps > 0) {
-    const tier = resolutionFromBitrate(row._kafkaMeasuredBitrateBps);
-    if (tier === '1080p60' || tier === '1080p') return 1080;
-    if (tier === '720p') return 720;
-    if (tier === 'SD') return 480;
-  }
-  return 0;
-}
-
 function hasExplicitLanguage(config) {
   if (parseLanguagePriority(config).length > 0) return true;
   const raw = typeof config === 'string'
@@ -374,35 +347,14 @@ function hasExplicitLanguage(config) {
   return tokens.some(token => isEnglish(token));
 }
 
-function compareStreams(a, b, priorities, explicitLanguage = Boolean(priorities?.length), { mixedKafkaFixture = false } = {}) {
+function compareStreams(a, b, priorities, explicitLanguage = Boolean(priorities?.length)) {
   try {
     const aIsDirect = a && a.name === DIRECT_STREAM_NAME ? 1 : 0;
     const bIsDirect = b && b.name === DIRECT_STREAM_NAME ? 1 : 0;
     if (aIsDirect !== bIsDirect) return bIsDirect - aIsDirect;
 
-    const aIsKafka = Boolean(a && (a._source === 'kafka' || a.sourceName === 'kafka')) ? 1 : 0;
-    const bIsKafka = Boolean(b && (b._source === 'kafka' || b.sourceName === 'kafka')) ? 1 : 0;
     const rankDelta = languageRank(a && a.language, priorities) - languageRank(b && b.language, priorities);
-
-    if (mixedKafkaFixture) {
-      if (!explicitLanguage && aIsKafka !== bIsKafka) return bIsKafka - aIsKafka;
-      if (rankDelta) return rankDelta;
-      if (aIsKafka !== bIsKafka) return bIsKafka - aIsKafka;
-    } else {
-      const eventFirst = process.env.KAFKA_EVENT_FIRST_ENABLED === 'true';
-      const kafkaDelta = eventFirst ? kafkaPlaybackRank(a) - kafkaPlaybackRank(b) : 0;
-      if (!explicitLanguage && kafkaDelta) return kafkaDelta;
-      if (rankDelta) return rankDelta;
-      if (kafkaDelta) return kafkaDelta;
-
-      // Within each language: Kafka (Priority 1) streams are placed at the top of the list
-      if (aIsKafka !== bIsKafka) return bIsKafka - aIsKafka;
-    }
-
-    if (mixedKafkaFixture && aIsKafka && bIsKafka) {
-      const confidenceDelta = kafkaConfidenceGroup(a) - kafkaConfidenceGroup(b);
-      if (confidenceDelta) return confidenceDelta;
-    }
+    if (rankDelta) return rankDelta;
 
     // Within each language: prefer standard feed, backup last
     const aIsBackup = Boolean(a && (a.isBackup || a._isBackup || (a.title && /\bbackup\b/i.test(a.title))));
@@ -422,24 +374,9 @@ function compareStreams(a, b, priorities, explicitLanguage = Boolean(priorities?
     const condensedDelta = (aIsCondensed ? 1 : 0) - (bIsCondensed ? 1 : 0);
     if (condensedDelta) return condensedDelta;
 
-    if (mixedKafkaFixture && aIsKafka && bIsKafka) {
-      const heightDelta = kafkaQualityHeight(b) - kafkaQualityHeight(a);
-      if (heightDelta) return heightDelta;
-
-      const aBps = Number.isFinite(a?._kafkaMeasuredBitrateBps) && a._kafkaMeasuredBitrateBps > 0 ? a._kafkaMeasuredBitrateBps : 0;
-      const bBps = Number.isFinite(b?._kafkaMeasuredBitrateBps) && b._kafkaMeasuredBitrateBps > 0 ? b._kafkaMeasuredBitrateBps : 0;
-      // Treat missing bitrate as the same lowest value in every comparison.
-      // Skipping it pairwise can make three equal-height feeds sort cyclically.
-      if (aBps !== bBps) return bBps - aBps;
-
-      const aIsEvent = a?._kafkaMatchMode === 'event' ? 1 : 0;
-      const bIsEvent = b?._kafkaMatchMode === 'event' ? 1 : 0;
-      if (aIsEvent !== bIsEvent) return bIsEvent - aIsEvent;
-    } else {
-      // Prefer highest quality / resolution
-      const qualityDelta = getResolutionRank(b) - getResolutionRank(a);
-      if (qualityDelta) return qualityDelta;
-    }
+    // Prefer highest quality / resolution
+    const qualityDelta = getResolutionRank(b) - getResolutionRank(a);
+    if (qualityDelta) return qualityDelta;
 
     // Cluster reliability tier for Vavoo feeds:
     // Only compare cluster reliability when BOTH feeds are Vavoo streams.
@@ -462,12 +399,6 @@ function compareStreams(a, b, priorities, explicitLanguage = Boolean(priorities?
     const bIsTikTok = (b && (b.isTikTok || b._isTikTok) && b._source !== 'pitsport' && b._source !== 'timstreams') ? 1 : 0;
     if (aIsTikTok !== bIsTikTok) return aIsTikTok - bIsTikTok;
 
-    if (a?._kafkaMatchMode === 'event' && b?._kafkaMatchMode === 'event' &&
-        Number.isFinite(a._kafkaEventScore) && Number.isFinite(b._kafkaEventScore) &&
-        b._kafkaEventScore !== a._kafkaEventScore) {
-      return b._kafkaEventScore - a._kafkaEventScore;
-    }
-
     return streamRankScore(b) - streamRankScore(a);
   } catch (_) {
     // A comparator that throws leaves the array in an undefined order (V8 may
@@ -489,7 +420,6 @@ module.exports = {
   streamFormatTier,
   getResolutionRank,
   getVavooClusterRank,
-  kafkaPlaybackRank,
   hasExplicitLanguage,
   compareStreams,
   // Exported for tests: the fold is the single place the matching semantics of

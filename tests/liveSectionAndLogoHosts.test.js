@@ -572,16 +572,6 @@ describe('logo map integrity and fuzzy channel matching', () => {
   });
 });
 
-describe('24/7 channels are not re-tagged into sport rows', () => {
-  test('StreamedPk keeps every 24/7 channel under "networks"', () => {
-    // Re-tagging 24/7 channels with a sport (e.g. "Tennis Channel" -> tennis,
-    // "Fox Cricket" -> cricket) put channel entries into the Live fixture rows.
-    const source = fs.readFileSync(require.resolve('../src/providers/StreamedPkProvider'), 'utf8');
-    expect(source).toContain("const finalCategory = is247Channel ? 'networks' : this.normalizeCategory(item.category);");
-    // The old per-title sport re-tagging must be gone.
-    expect(source).not.toContain("else if (titleLower.includes('tennis') || idLower.includes('tennis')) finalCategory = 'tennis';");
-  });
-});
 
 describe('curated artwork references no dead URLs', () => {
   const svc = new TeamLogoService();
