@@ -43,7 +43,7 @@
     .icon-btn { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 44px; height: 44px; padding: 0; border: 2px solid var(--line-strong); border-radius: var(--radius-md); background: var(--surface-2); color: var(--text); cursor: pointer; }
     .icon-btn svg { width: 20px; height: 20px; }
     .icon-btn [hidden] { display: none; }
-    :root { --discord: #5865f2; --kofi: #ff5e5b; }
+    :root { --discord: #5865f2; --bmc: #ff813f; }
 
     [hidden] { display: none !important; }
     html { -webkit-text-size-adjust: 100%; }
@@ -93,7 +93,7 @@
     .link-btn { display: flex; align-items: center; justify-content: center; gap: 9px; min-height: 48px; padding: 11px 16px; border: 2px solid var(--line-strong); border-radius: var(--radius-md); background: var(--surface-2); color: var(--text); font-size: 15px; font-weight: 600; text-decoration: none; }
     .link-btn:hover { background: var(--surface); }
     .link-btn svg { flex: none; }
-    .support-link svg { color: var(--kofi); }
+    .support-link svg { color: var(--bmc); }
 
     /* ---------- Provider icon tiles ---------- */
     .prov-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 28px; height: 28px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--accent); }
