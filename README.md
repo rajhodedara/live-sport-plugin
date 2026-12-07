@@ -4,6 +4,7 @@
 
 # 🔴 Nuvio Live Sports Addon
 
+[![Live Instance](https://img.shields.io/badge/Live_Instance-nuviosports.xyz-00C853?logo=cloudflare&logoColor=white)](https://nuviosports.xyz)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/rajodedara)
 [![GitHub](https://img.shields.io/badge/GitHub-Repository-181717?logo=github&logoColor=white)](https://github.com/rajhodedara/live-sport-plugin)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
