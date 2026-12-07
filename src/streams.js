@@ -2397,7 +2397,7 @@ async function handleStream(type, id, config) {
   if (streams.length > 0 && donationUrl && donationUrl !== 'disabled' && donationUrl !== 'false') {
     streams.unshift({
       name: '🧿 Support Us',
-      title: '❤️ Help keep servers & streams alive\nTap to open Donation Center (Ko-fi / Crypto)',
+      title: '❤️ Help keep servers & streams alive\nTap to open Donation Center (Buy Me a Coffee / Crypto)',
       externalUrl: donationUrl
     });
   }

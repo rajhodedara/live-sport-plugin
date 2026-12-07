@@ -4,7 +4,7 @@
 
 # 🔴 Nuvio Live Sports Addon
 
-[![Ko-fi](https://img.shields.io/badge/Support_on_Ko--fi-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/rajodedara)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/rajodedara)
 [![GitHub](https://img.shields.io/badge/GitHub-Repository-181717?logo=github&logoColor=white)](https://github.com/rajhodedara/live-sport-plugin)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![Version](https://img.shields.io/badge/version-3.1.3-brightgreen.svg)](#)
@@ -20,10 +20,10 @@
 > - **100% Free & Open-Source:** This project is, and will always remain, completely free and open-source under the MIT license. **There are NO paid subscriptions, NO device limits, and NO license keys.**
 > - **Unauthorized Monetization:** If any third-party fork, website, or instance claims to be this addon while selling "premium access", "license keys", or monthly subscriptions (e.g., via PayPal or crypto), **they are NOT affiliated with, supported by, or endorsed by this project**.
 > - **Content Scope:** This addon exclusively indexes public live sports fixtures and replays. The official repository does not distribute or endorse adult content, shock media, or paid pirated IPTV bundles.
-> - **Official Support:** The only official repository is [github.com/rajhodedara/live-sport-plugin](https://github.com/rajhodedara/live-sport-plugin). Voluntary community support is solely via [Ko-fi](https://ko-fi.com/rajodedara).
+> - **Official Support:** The only official repository is [github.com/rajhodedara/live-sport-plugin](https://github.com/rajhodedara/live-sport-plugin). Voluntary community support is solely via [Buy Me a Coffee](https://buymeacoffee.com/rajodedara).
 
 > ☕ **Enjoying Nuvio Live Sports?** Help keep the public instance alive and cover server maintenance!
-> - **Credit/Debit/PayPal:** [Support on Ko-fi](https://ko-fi.com/rajodedara)
+> - **Credit/Debit/PayPal:** [Support on Buy Me a Coffee](https://buymeacoffee.com/rajodedara)
 > - **Ethereum / Polygon (EVM):** `0x619eA99F0D725BEE8e0CFe9552d5F4099d15724c`
 > - **Solana (SOL):** `CmuehW4PQn4yyQeXqguEpR3DjXwPPdS9Qqo4W5aWN8UU`
 > - **Bitcoin (BTC):** `bc1q9dd4nflxx8ja0vzy2phzsf8h9tr6590txgd07u`

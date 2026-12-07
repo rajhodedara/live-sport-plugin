@@ -44,14 +44,14 @@ describe('Donation Modal & Pinned Stream Wiring', () => {
   });
 
   test('handleStream respects custom DONATION_URL environment variable', async () => {
-    process.env.DONATION_URL = 'https://ko-fi.com/rajodedara';
+    process.env.DONATION_URL = 'https://buymeacoffee.com/rajodedara';
     jest.spyOn(container.resolve('replayzoneProvider'), 'resolveStream').mockResolvedValue([
       { name: '1080p Stream', title: 'Stream 1', url: '/api/fastmp4?url=test', behaviorHints: { notWebReady: false } }
     ]);
 
     const res = await handleStream('tv', 'nuvio_sport_test_match_1', {});
     expect(res.streams[0].name).toBe('🧿 Support Us');
-    expect(res.streams[0].externalUrl).toBe('https://ko-fi.com/rajodedara');
+    expect(res.streams[0].externalUrl).toBe('https://buymeacoffee.com/rajodedara');
     delete process.env.DONATION_URL;
   });
 
