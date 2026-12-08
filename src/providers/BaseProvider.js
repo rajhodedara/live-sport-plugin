@@ -7,6 +7,7 @@ if (process.env.CF_PROXY_URL) {
 // Safe impit wrapper — falls back to undici when impit native binary is
 // unavailable (ARM64 VPS, Alpine/musl Linux, certain Windows Server builds).
 const { safeFetch: _safeFetch } = require('../services/ProviderOutbound');
+const { signWorkerUrl } = require('../services/WorkerAuth');
 
 // Pick a random proxy from the pool
 function getCfProxyUrl() {
@@ -109,7 +110,7 @@ class BaseProvider {
         if (origin) proxyUrl.searchParams.set('origin', origin);
       }
       
-      url = proxyUrl.toString();
+      url = signWorkerUrl(proxyUrl.toString());
     }
     
     // safeFetch tries impit first (browser TLS fingerprint), falls back to

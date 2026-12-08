@@ -385,6 +385,107 @@ async function inflatePngOnly(rawBuf) {
 
 export { decodePngToTs, inflatePngOnly, isPngBytes };
 
+const DEFAULT_WORKER_SIG_TTL_SEC = 6 * 3600;
+
+function buildWorkerSignaturePayload(urlObj, exp) {
+  const sp = urlObj.searchParams;
+  return [
+    String(exp),
+    sp.get('url') || '',
+    sp.get('action') || '',
+    sp.get('playerUrl') || '',
+    sp.get('referer') || '',
+    sp.get('origin') || '',
+  ].join('\n');
+}
+
+function timingSafeHexEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function computeHmacHex(secret, payload) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(String(secret)),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sigBuf = await crypto.subtle.sign('HMAC', key, enc.encode(payload));
+  const bytes = new Uint8Array(sigBuf);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+async function verifyWorkerSignature(reqUrl, secret) {
+  if (!secret) return false;
+  const expStr = reqUrl.searchParams.get('exp');
+  const sig = reqUrl.searchParams.get('sig');
+  if (!expStr || !sig || !/^\d+$/.test(expStr) || !/^[0-9a-f]{64}$/i.test(sig)) {
+    return false;
+  }
+  const exp = Number(expStr);
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!Number.isFinite(exp) || exp < nowSec) {
+    return false;
+  }
+  const expected = await computeHmacHex(secret, buildWorkerSignaturePayload(reqUrl, exp));
+  return timingSafeHexEqual(sig.toLowerCase(), expected);
+}
+
+function isAllowedUpstreamUrl(rawUrl) {
+  if (!rawUrl) return true;
+  let u;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    return false;
+  }
+  const host = u.hostname.toLowerCase();
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host === '[::1]' || host === '::1') {
+    return false;
+  }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    if (a === 0 || a === 10 || a === 127) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 192 && b === 168) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+  }
+  return true;
+}
+
+async function buildSignedProxyUrl(baseOrigin, absUrl, referer, originHdr, secret) {
+  const out = new URL(baseOrigin);
+  out.pathname = '/';
+  out.searchParams.set('url', absUrl);
+  if (referer) out.searchParams.set('referer', referer);
+  if (originHdr) out.searchParams.set('origin', originHdr);
+  if (secret) {
+    const exp = Math.floor(Date.now() / 1000) + DEFAULT_WORKER_SIG_TTL_SEC;
+    out.searchParams.set('exp', String(exp));
+    const sig = await computeHmacHex(secret, buildWorkerSignaturePayload(out, exp));
+    out.searchParams.set('sig', sig);
+  }
+  return out.toString();
+}
+
 export default {
   async fetch(request, env, ctx) {
     const reqUrl = new URL(request.url);
@@ -394,7 +495,7 @@ export default {
       return new Response(null, {
         headers: {
           "Access-Control-Allow-Origin": "*",
-          "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
+          "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
           "Access-Control-Allow-Headers": "*",
           "Access-Control-Max-Age": "86400",
         }
@@ -404,6 +505,8 @@ export default {
     const action = reqUrl.searchParams.get('action');
     const referer = reqUrl.searchParams.get('referer');
     const origin = reqUrl.searchParams.get('origin');
+    const targetUrlParam = reqUrl.searchParams.get('url');
+    const playerUrlParam = reqUrl.searchParams.get('playerUrl');
 
     // --- SECURED BENCHMARK ENDPOINTS FOR CANARY MEASUREMENTS ---
     if (action === 'bench_relay' || action === 'bench_inflate' || action === 'bench_decode') {
@@ -482,6 +585,30 @@ export default {
       }
     }
     
+    // Health probe (used by WorkerBudget): allow GET/HEAD / with no proxy params.
+    if (!action && !targetUrlParam && !playerUrlParam) {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return new Response('Method Not Allowed', { status: 405, headers: { 'Access-Control-Allow-Origin': '*' } });
+      }
+      return new Response("Nuvio Cloudflare Proxy is running!", {
+        status: 200,
+        headers: { "Access-Control-Allow-Origin": "*" }
+      });
+    }
+
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return new Response('Method Not Allowed', { status: 405, headers: { 'Access-Control-Allow-Origin': '*' } });
+    }
+
+    const sigValid = await verifyWorkerSignature(reqUrl, env?.PROXY_SECRET);
+    if (!sigValid) {
+      return new Response('Forbidden', { status: 403, headers: { 'Access-Control-Allow-Origin': '*' } });
+    }
+
+    if (!isAllowedUpstreamUrl(targetUrlParam) || !isAllowedUpstreamUrl(playerUrlParam)) {
+      return new Response('Forbidden target', { status: 403, headers: { 'Access-Control-Allow-Origin': '*' } });
+    }
+
     // Clone headers from the incoming request
     const newHeaders = new Headers(request.headers);
     if (referer) newHeaders.set('Referer', referer);
@@ -861,30 +988,27 @@ export default {
         const text = await response.text();
         const base = new URL(targetUrl);
         
-        // Rewrite m3u8 URLs to point back to this worker
-        const rewritten = text.split('\n').map(line => {
+        // Rewrite m3u8 URLs to point back to this worker (signed with PROXY_SECRET)
+        const lines = await Promise.all(text.split('\n').map(async (line) => {
           const t = line.trim();
           if (!t) return line;
-          
+
           if (t.startsWith('#')) {
             if (!t.includes('URI="')) return line;
-            return t.replace(/URI="([^"]+)"/g, (_, uri) => {
-              const absUrl = new URL(uri, base).href;
-              const q = new URLSearchParams();
-              q.set('url', absUrl);
-              if (referer) q.set('referer', referer);
-              if (origin) q.set('origin', origin);
-              return `URI="${reqUrl.origin}/?${q.toString()}"`;
-            });
+            const matches = [...t.matchAll(/URI="([^"]+)"/g)];
+            let out = t;
+            for (const m of matches) {
+              const absUrl = new URL(m[1], base).href;
+              const signed = await buildSignedProxyUrl(reqUrl.origin, absUrl, referer, origin, env?.PROXY_SECRET);
+              out = out.replace(m[0], `URI="${signed}"`);
+            }
+            return out;
           }
-          
+
           const absUrl = new URL(t, base).href;
-          const q = new URLSearchParams();
-          q.set('url', absUrl);
-          if (referer) q.set('referer', referer);
-          if (origin) q.set('origin', origin);
-          return `${reqUrl.origin}/?${q.toString()}`;
-        }).join('\n');
+          return buildSignedProxyUrl(reqUrl.origin, absUrl, referer, origin, env?.PROXY_SECRET);
+        }));
+        const rewritten = lines.join('\n');
         
         return new Response(rewritten, {
           status: response.status,

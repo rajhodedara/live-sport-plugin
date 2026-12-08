@@ -25,6 +25,7 @@
  */
 
 const { createWorkerPool } = require('./WorkerBudget');
+const { signWorkerUrl } = require('./WorkerAuth');
 const byteRangeSigner = require('./ByteRangeSigner');
 const segmentLengthService = require('./SegmentLengthService');
 
@@ -161,7 +162,7 @@ function rewriteHlsUri(segmentUri, manifestUrl, opts = {}) {
         let workerChunkUrl = `${pick.url}/seg.ts?url=${encodeURIComponent(absoluteUrl)}`;
         if (referer) workerChunkUrl += `&referer=${encodeURIComponent(referer)}`;
         if (origin) workerChunkUrl += `&origin=${encodeURIComponent(origin)}`;
-        return workerChunkUrl;
+        return signWorkerUrl(workerChunkUrl);
       }
 
       if (!workerPool.config.hlschunkFallback) {

@@ -345,13 +345,14 @@ class CdnLiveProvider extends BaseProvider {
 
           if (playerRes.status === 429 || playerRes.status === 403) {
             const { workerPool } = require('../services/HlsRewriteService');
+            const { signWorkerUrl } = require('../services/WorkerAuth');
             const tried = new Set();
             for (let attempt = 0; attempt < 3; attempt++) {
               const a = workerPool.pick(null, { exclude: tried });
               if (!a || a.tier === 'paid') break;
               tried.add(a.url);
 
-              const edgeUrl = `${a.url}/?action=cdnlive&playerUrl=${encodeURIComponent(url)}`;
+              const edgeUrl = signWorkerUrl(`${a.url}/?action=cdnlive&playerUrl=${encodeURIComponent(url)}`);
               playerRes = await safeFetch(edgeUrl, {
                 headersTimeout: 10000,
                 bodyTimeout: 10000,
