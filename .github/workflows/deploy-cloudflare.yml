@@ -73,10 +73,12 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets[matrix.account_id] }}
           OLD_NAME: ${{ matrix.old_worker_name }}
         run: |
-          if [ -n "$OLD_NAME" ]; then
+          ACC_ID=$(printf '%s' "$CLOUDFLARE_ACCOUNT_ID" | tr -d '[:space:]')
+          TOK=$(printf '%s' "$CLOUDFLARE_API_TOKEN" | tr -d '[:space:]')
+          if [ -n "$OLD_NAME" ] && [ -n "$ACC_ID" ]; then
             status=$(curl -s -o /dev/null -w "%{http_code}" -X DELETE \
-              "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${OLD_NAME}?force=true" \
-              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}")
+              "https://api.cloudflare.com/client/v4/accounts/${ACC_ID}/workers/scripts/${OLD_NAME}?force=true" \
+              -H "Authorization: Bearer ${TOK}" || true)
             echo "Delete ${OLD_NAME} returned HTTP ${status}"
           fi
 
