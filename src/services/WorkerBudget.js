@@ -49,17 +49,18 @@
  *  - The paid worker is never probed. Network failures leave spent=false.
  */
 
-// Six free workers. The paid worker is deliberately NOT in this list.
+// Default placeholders; configure real private worker URLs via CF_WORKER_POOL
+// and CF_PAID_WORKER_URL in your VPS .env so worker URLs stay out of git.
 const DEFAULT_FREE_POOL = [
-  'https://nuvio-proxy.odedararaj456.workers.dev',
-  'https://nuvio-proxy3.raj-odedara.workers.dev',
-  'https://spring-brook-5c1e.rajodedara456.workers.dev',
-  'https://falling-unit-ffa6.rajcfproxy1.workers.dev',
-  'https://falling-violet-3301.hansabenhodedara.workers.dev',
-  'https://nameless-dawn-2ab8.abhi-munot01.workers.dev',
+  'https://cf-free-1.invalid',
+  'https://cf-free-2.invalid',
+  'https://cf-free-3.invalid',
+  'https://cf-free-4.invalid',
+  'https://cf-free-5.invalid',
+  'https://cf-free-6.invalid',
 ];
 
-const DEFAULT_PAID_WORKER = 'https://nuvio-proxy2.rajodedara360.workers.dev';
+const DEFAULT_PAID_WORKER = 'https://cf-paid.invalid';
 
 // Documented plan limits, not guesses: 100k/day on Free, 10M/month included on
 // the Workers Paid standard usage model.
