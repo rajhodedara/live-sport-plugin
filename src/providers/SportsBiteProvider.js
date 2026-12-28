@@ -8,6 +8,19 @@ const { BASE_URL } = require('../config');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
+// A fixture, provider slot or quality tag is not a broadcaster. Some feeds
+// put the network after a middle dot, others use a separate label.
+function broadcaster(name, label, event) {
+  for (const value of [name, label]) {
+    if (typeof value !== 'string') continue;
+    const text = value.split('·').pop().trim();
+    if (!text || text.length > 80 || /[|<>\r\n]|:\/\/|\b(?:vs\.?|at|v)\s/i.test(text)) continue;
+    if (text.toLowerCase() === event.trim().toLowerCase()) continue;
+    if (/^(?:[fsu]?hd|sd|4k|\d+p\d*|auto|live|(?:feed|stream|server|channel)\s*#?\d*)$/i.test(text)) continue;
+    if (/\p{L}/u.test(text)) return text;
+  }
+}
+
 class SportsBiteProvider extends BaseProvider {
   constructor(opts = {}) {
     super(opts);
@@ -53,7 +66,7 @@ class SportsBiteProvider extends BaseProvider {
               sources.push({
                 source: 'sportsbite',
                 id: streamId,
-                channelName: st.name || st.label || ev.title,
+                channelName: broadcaster(st.name, st.label, ev.title),
                 embedUrl: st.manifest_url,
                 resolution: st.quality || undefined,
                 language: st.language || undefined
@@ -107,7 +120,7 @@ class SportsBiteProvider extends BaseProvider {
     const embedUrl = typeof src.embedUrl === 'string' ? src.embedUrl : '';
 
     // Enforce selfhost embed contract (drop steganography or invalid formats)
-    const match = embedUrl.match(/\/selfhost\/embed\/([^?#]+)/);
+    const match = embedUrl.match(/^https:\/\/sportsbite\.org\/selfhost\/embed\/([\w-]+)(?:\?[^#\s]*)?$/);
     if (!match) return streams;
     const channelSlug = match[1];
 
@@ -124,39 +137,32 @@ class SportsBiteProvider extends BaseProvider {
       if (!res.ok) return streams;
       const html = typeof res.text === 'function' ? await res.text() : String(res.text || '');
 
-      // Parse base64 playlist path from: var source = window.atob("...");
-      let variantUrl = null;
-      const atobMatch = html.match(/source\s*=\s*window\.atob\(["']([^"']+)["']\)/i) ||
-                        html.match(/atob\(["']([^"']+)["']\)/i);
-
-      if (atobMatch && atobMatch[1]) {
-        try {
-          const decoded = Buffer.from(atobMatch[1], 'base64').toString('utf8');
-          if (decoded) {
-            const relPath = decoded.replace(/^\/+/, '');
-            // Convert /selfhost/play/<slug> or similar to variant playlist URL
-            const slug = relPath.replace(/^selfhost\/play\//, '').replace(/^selfhost\/embed\//, '');
-            variantUrl = `https://sportsbite.org/selfhost/cdn/${slug}.m3u8?cdn=1`;
-          }
-        } catch (_) {}
-      }
-
-      // Fallback: direct CDN variant URL pattern
-      if (!variantUrl) {
-        variantUrl = `https://sportsbite.org/selfhost/cdn/${channelSlug}.m3u8?cdn=1`;
+      // Current players load an opaque, extensionless playlist. Rebuilding
+      // this as a legacy CDN slug yields HTTP 410. Accept only known paths.
+      const source = html.match(/\bsource\s*=\s*(?:window\.)?atob\(\s*["']([A-Za-z0-9+/=_-]+)["']\s*\)/i);
+      const path = source ? Buffer.from(source[1], 'base64').toString('utf8') : '';
+      let variantUrl;
+      if (/^\/k\/[\w-]+$/.test(path)) {
+        variantUrl = new URL(path, 'https://sportsbite.org').href;
+      } else {
+        const legacy = path.match(/^\/?selfhost\/(?:play|embed)\/([\w-]+)$/);
+        if (source && !legacy) return streams;
+        variantUrl = `https://sportsbite.org/selfhost/cdn/${legacy ? legacy[1] : channelSlug}.m3u8?cdn=1`;
       }
 
       const proxyUrl = `${BASE_URL}/api/manifest?url=${encodeURIComponent(variantUrl)}&referer=${encodeURIComponent(embedUrl)}&origin=${encodeURIComponent('https://sportsbite.org')}`;
 
-      const titlePart = src.channelName ? ` - ${src.channelName}` : '';
+      const channelName = broadcaster(src.channelName, null, matchTitle || '');
+      const titlePart = channelName ? ` - ${channelName}` : '';
       const langPart = src.language ? ` [${src.language.toUpperCase()}]` : '';
 
       streams.push(new StreamEntity({
         name: 'SportsBite',
+        channelName,
         title: `SportsBite${langPart}${titlePart} (${matchTitle || channelSlug})`,
         url: proxyUrl,
-        quality: src.resolution || 'HD',
-        resolution: src.resolution || 'HD',
+        quality: src.resolution || 'Auto',
+        resolution: src.resolution || 'Auto',
         behaviorHints: {
           notWebReady: false
         }

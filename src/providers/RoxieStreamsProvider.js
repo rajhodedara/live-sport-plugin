@@ -182,9 +182,9 @@ class RoxieStreamsProvider extends BaseProvider {
 
       streams.push(new StreamEntity({
         name: this.name,
-        title: `Stream ${streamIdx} (HD)`,
+        title: `Stream ${streamIdx}`,
         url: proxyUrl,
-        resolution: 'HD',
+        resolution: 'Auto',
         behaviorHints: {
           notWebReady: false,
           proxyHeaders: {
@@ -222,9 +222,9 @@ class RoxieStreamsProvider extends BaseProvider {
 
       streams.push(new StreamEntity({
         name: this.name,
-        title: `Stream ${streamIdx} (HD)`,
+        title: `Stream ${streamIdx}`,
         url: proxyUrl,
-        resolution: 'HD',
+        resolution: 'Auto',
         behaviorHints: {
           notWebReady: false,
           proxyHeaders: {
@@ -256,9 +256,9 @@ class RoxieStreamsProvider extends BaseProvider {
           const proxyUrl = `${BASE_URL}/api/manifest?url=${encodeURIComponent(streamUrl)}&referer=${encodeURIComponent(this.baseUrl + '/')}&origin=${encodeURIComponent(this.baseUrl)}&hlsua=${encodeURIComponent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36')}`;
           streams.push(new StreamEntity({
             name: this.name,
-            title: `Stream ${streamIdx} (HD)`,
+            title: `Stream ${streamIdx}`,
             url: proxyUrl,
-            resolution: 'HD',
+            resolution: 'Auto',
             behaviorHints: {
               notWebReady: false,
               proxyHeaders: {

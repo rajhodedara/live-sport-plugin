@@ -28,6 +28,7 @@ describe('SportsBiteProvider - Catalog Ingestion', () => {
                 {
                   id: 'fg-sh-1',
                   name: 'Athletic Club vs Espanyol HD',
+                  label: 'Sky Sports Football',
                   manifest_url: 'https://sportsbite.org/selfhost/embed/s-7da574195115de0a65f9',
                   source: 'selfhost',
                   status: 'online',
@@ -66,6 +67,7 @@ describe('SportsBiteProvider - Catalog Ingestion', () => {
 
     // Only selfhost stream must be retained; 247-embed steganography dropped
     expect(match.sources).toHaveLength(1);
+    expect(match.sources[0].channelName).toBe('Sky Sports Football');
     expect(match.sources[0].source).toBe('sportsbite');
     expect(match.sources[0].id).toBe('s-7da574195115de0a65f9');
     expect(match.sources[0].embedUrl).toBe('https://sportsbite.org/selfhost/embed/s-7da574195115de0a65f9');
@@ -115,6 +117,32 @@ describe('SportsBiteProvider - Stream Resolution', () => {
     expect(s.url).toContain('/api/manifest?url=');
     expect(s.url).toContain(encodeURIComponent('https://sportsbite.org/selfhost/cdn/s-7da574195115de0a65f9.m3u8?cdn=1'));
     expect(s.url).toContain(encodeURIComponent('https://sportsbite.org/selfhost/embed/s-7da574195115de0a65f9'));
+  });
+
+  test.each([
+    ['Away vs Home · NFL Game Pass on DAZN', 'NFL Game Pass on DAZN'],
+    ['TSN 1', 'TSN 1'], ['Away vs Home · HD', undefined],
+    ['USA | NBA 09: Away at Home', undefined], ['Stream 1', undefined]
+  ])('uses the current player source and preserves only useful channel names: %s', async (name, expected) => {
+    const path = '/k/mock_token-1';
+    jest.spyOn(provider, 'proxyFetch').mockResolvedValueOnce({
+      ok: true, text: async () => `atob("AAAA"); var source = window.atob("${Buffer.from(path).toString('base64')}");`
+    });
+    const [stream] = await provider.resolveStream('test', 'football', 'Away vs Home', {
+      embedUrl: 'https://sportsbite.org/selfhost/embed/test', channelName: name
+    });
+    expect(new URL(stream.url).searchParams.get('url')).toBe('https://sportsbite.org' + path);
+    expect(stream.channelName).toBe(expected);
+    expect(stream.resolution).toBe('Auto');
+  });
+
+  test.each(['//example.org/x', '/k/../other', '/k/key?redirect=x', '/unknown'])('rejects unexpected source %s', async path => {
+    jest.spyOn(provider, 'proxyFetch').mockResolvedValueOnce({
+      ok: true, text: async () => `source=atob('${Buffer.from(path).toString('base64')}')`
+    });
+    expect(await provider.resolveStream('test', 'football', 'Game', {
+      embedUrl: 'https://sportsbite.org/selfhost/embed/test'
+    })).toEqual([]);
   });
 
   test('rejects steganography or invalid embed without throwing', async () => {
