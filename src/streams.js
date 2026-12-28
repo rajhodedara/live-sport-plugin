@@ -521,6 +521,7 @@ const VERIFY_CONCURRENCY = Math.min(8, Math.max(1, Math.floor(Number(process.env
 const SPEED_PROBE_TIMEOUT_MS = Math.max(250, Math.min(10000, Number(process.env.SPEED_PROBE_TIMEOUT_MS) || 5000));
 const SPEED_PROBE_RANGE_BYTES = Math.floor(Math.max(16 * 1024, Math.min(1024 * 1024, Number(process.env.SPEED_PROBE_RANGE_BYTES) || 524288)));
 const SPEED_PROBE_MIN_BYTES = Math.floor(Math.max(1, Math.min(SPEED_PROBE_RANGE_BYTES, Number(process.env.SPEED_PROBE_MIN_BYTES) || 32768)));
+const LIVE_QUALITY_SAMPLE = process.env.LIVE_QUALITY_SAMPLE === 'true';
 const ENABLE_SPEED_PROBE = process.env.ENABLE_SPEED_PROBE === 'true';
 
 // Proxied /api/manifest URLs wrap an upstream token that expires on its own
@@ -702,16 +703,6 @@ async function measureStreamSpeed(stream, manifestUrl, manifestText, referer, or
           : `${Math.round(impliedBitrate / 1000)} kbps`;
       }
 
-      // ── NEW: Upgrade generic 'HD' placeholder to real resolution tier ─────────
-      // Only applies when: (a) the provider set the fallback 'HD', AND
-      // (b) we have a measured bitrate to base this on.
-      // Master Playlist streams already have the exact resolution from parseManifestText().
-      if (stream.resolution === 'HD' && impliedBitrate > 0) {
-        if (impliedBitrate >= 5500000)      stream.resolution = '1080p60'; // 60fps sports broadcast
-        else if (impliedBitrate >= 3800000) stream.resolution = '1080p';   // standard 1080p feed
-        else if (impliedBitrate >= 2000000) stream.resolution = '720p';    // standard HD restream
-        else                                stream.resolution = 'SD';      // sub-720p compressed
-      }
     } finally {
       clearTimeout(timer);
       controller.abort();
@@ -1990,7 +1981,8 @@ async function handleStream(type, id, config) {
     const warm = observeUntil(() => {
       if (inFlight.every(f => f.settled)) return true;
       const eligible = publicationRows();
-      return priority1ReadyCount(eligible) >= targetP1Quorum;
+      return priority1ReadyCount(eligible) >= targetP1Quorum
+        && !inFlight.some(f => f.source === 'roxiestreams' && !f.settled);
     });
     await settleBefore(warm.promise, Math.min(SOFT_DEADLINE_MS, remainingBudget()), null);
     warm.stop();
@@ -2104,6 +2096,21 @@ async function handleStream(type, id, config) {
       streams.push(...dedupedStreams);
     }
   }
+
+  // Sample eligible live media after selection. Slow probes populate the next
+  // request without delaying provider discovery or modifying cached streams.
+  const candidates = !LIVE_QUALITY_SAMPLE ? [] : streams.filter(s => s.url && KNOWN_LIVE_SOURCES.includes(s._source)
+    && (!s.bitrate || !s.resolution || /^(HD|Auto)$/i.test(s.resolution)));
+  candidates.sort((a,b) => Number(b._source === 'roxiestreams') - Number(a._source === 'roxiestreams'));
+  await Promise.all(candidates.map(s => require('./services/LiveSample').enrich(
+    s, parseManifestProxyUrl(s.url)?.targetUrl || s.url, verificationHeaders(s), guardedProbeFetch)));
+
+  const picture = new Map(streams.map(s => {
+    const height = Number(String(s.resolution).match(/(\d{3,4})p/i)?.[1]) || 0;
+    const fps = Number(String(s.resolution).match(/([\d.]+) fps/i)?.[1]) || 0;
+    const mbps = Number(String(s.bitrate).match(/([\d.]+) Mbps/i)?.[1]) || 0;
+    return [s, [height,fps,mbps]];
+  }));
 
   // Standardize Stream Labels
   const icon = STREAM_SPORT_ICONS[match.category] || '📡';
@@ -2286,6 +2293,12 @@ async function handleStream(type, id, config) {
     const displayProviderName = providerName;
     s.title = `${icon} ${displayProviderName}${serverBadge}${partDisplay}${channelDisplay}\n📺 Quality: ${quality}${bitrateText}${viewersText}${speedText}`;
     
+    // Nuvio displays only the first description line. Keep the full details below.
+    if (KNOWN_LIVE_SOURCES.includes(s._source) && (/^\d{3,4}p/.test(quality) || bitrateLabel)) {
+      const summary = [quality === 'Auto' ? '' : quality, bitrateLabel].filter(Boolean).join(' · ');
+      s.title = s.title.replace('\n', ' | ' + summary + '\n');
+    }
+
     // Add behaviorHints to group streams and handle CORS for direct streams
     s.behaviorHints = s.behaviorHints || {};
     const isCondensedStream = Boolean(s.isCondensed || s._isCondensed || (s.title && /\bcondensed\b/i.test(s.title)));
@@ -2388,7 +2401,20 @@ async function handleStream(type, id, config) {
   // config.liveLanguages (or legacy config.languages), in order -> unknown ->
   // other known languages. With no config that is exactly the old
   // English -> unknown -> other ordering; see LanguagePriorityService.
-  streams.sort((a, b) => compareStreams(a, b, languagePriorities, explicitLanguagePreference));
+  streams.sort((a,b) => compareStreams(a,b,languagePriorities,explicitLanguagePreference));
+  // Keep explicit language choices, delayed feeds, web and replay positions.
+  if (LIVE_QUALITY_SAMPLE && !explicitLanguagePreference) {
+    const eligible = s => s.name === '⚡ Direct Stream' && KNOWN_LIVE_SOURCES.includes(s._source)
+      && (!s.language || canonicalLanguage(s.language) === ENGLISH)
+      && !s.isBackup && !s._isBackup && !s.isTimeshift && !s._isTimeshift;
+    const ranked = streams.filter(eligible);
+    ranked.sort((a,b) => {
+      const x = picture.get(a), y = picture.get(b);
+      return y[0]-x[0] || y[1]-x[1] || y[2]-x[2];
+    });
+    let next = 0;
+    streams.forEach((s,i) => { if (eligible(s)) streams[i] = ranked[next++]; });
+  }
 
 
 

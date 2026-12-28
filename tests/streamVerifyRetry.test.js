@@ -240,8 +240,8 @@ describe('verifyStreams speed probe', () => {
   });
 
   describe('bitrate and resolution enrichment', () => {
-    // Segment: 4,084,906 bytes total, 4.0s duration → impliedBitrate = 8,169,812 bps ≈ 8.2 Mbps → 1080p60
-    it('stores bitrate tag and upgrades HD to 1080p60 when impliedBitrate >= 5.5 Mbps', async () => {
+    // Segment: 4,084,906 bytes total, 4.0s duration → impliedBitrate = 8,169,812 bps ≈ 8.2 Mbps
+    it('stores bitrate tag and does not infer resolution or fps from bitrate', async () => {
       safeFetch.mockResolvedValue(ok());
       const out = await verifyStreams(
         [{ ...stream(), resolution: 'HD' }],
@@ -249,7 +249,7 @@ describe('verifyStreams speed probe', () => {
       );
       expect(out).toHaveLength(1);
       expect(out[0].bitrate).toMatch(/Mbps/);
-      expect(out[0].resolution).toBe('1080p60');
+      expect(out[0].resolution).toBe('HD');
     });
 
     it('keeps the stream and does NOT set bitrate when Content-Range is missing (no crash)', async () => {

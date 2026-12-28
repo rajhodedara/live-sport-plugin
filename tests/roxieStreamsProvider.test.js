@@ -127,12 +127,12 @@ describe('RoxieStreamsProvider', () => {
     expect(streams).toHaveLength(2);
 
     expect(streams[0].name).toBe('RoxieStreams');
-    expect(streams[0].title).toBe('Stream 1 (HD)');
+    expect(streams[0].title).toBe('Stream 1');
     expect(streams[0].url).toContain('/api/manifest?url=');
     expect(streams[0].url).toContain(encodeURIComponent('https://admin2.formaturamaxi.com.br/tnt.m3u8'));
     expect(streams[0].url).toContain(`referer=${encodeURIComponent('https://roxiestreams.su/')}`);
     expect(streams[0].url).toContain(`origin=${encodeURIComponent('https://roxiestreams.su')}`);
-    expect(streams[0].resolution).toBe('HD');
+    expect(streams[0].resolution).toBe('Auto');
     expect(streams[0].behaviorHints.notWebReady).toBe(false);
     expect(streams[0].behaviorHints.proxyHeaders.request).toEqual({
       Origin: 'https://roxiestreams.su',
@@ -146,7 +146,7 @@ describe('RoxieStreamsProvider', () => {
     expect(streams[0]._source).toBe('roxiestreams');
 
     expect(streams[1].url).toContain(encodeURIComponent('https://admin2.formaturamaxi.com.br/ncaa16.m3u8'));
-    expect(streams[1].title).toBe('Stream 2 (HD)');
+    expect(streams[1].title).toBe('Stream 2');
   });
 
   test('parses direct full m3u8 URLs in showPlayer', () => {
