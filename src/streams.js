@@ -114,12 +114,41 @@ function isChannelFallbackStream(stream) {
   return CHANNEL_FALLBACK_SOURCES.has(source);
 }
 
+// DRM objects are plain JSON. Canonicalize their keys without changing arrays.
+function sortedPlaybackValue(value) {
+  if (Array.isArray(value)) return value.map(sortedPlaybackValue);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key, sortedPlaybackValue(value[key])]));
+}
+
+function playbackHeaders(headers) {
+  return Object.entries(headers || {}).map(([name, value]) => [name.toLowerCase(), value])
+    .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+}
+
+function playbackContext(row) {
+  const headers = row.behaviorHints?.proxyHeaders;
+  return [playbackHeaders(headers?.request), playbackHeaders(headers?.response),
+    sortedPlaybackValue(row.clearkey), sortedPlaybackValue(row.drm)];
+}
+
 function playbackIdentity(row) {
   if (!row) return null;
   if (row.ytId) return 'yt:' + row.ytId;
-  if (row.url) return 'url:' + row.url;
+  if (row.url) return JSON.stringify(['url', row.url, ...playbackContext(row)]);
   if (row.externalUrl) return 'ext:' + row.externalUrl;
   return null;
+}
+
+const ATTRIBUTION_FIELDS = ['channelName', 'canonicalChannel', 'feedName', 'language', 'country', 'countryCode', 'countryName', 'countryFlag'];
+function enrichPlaybackAttribution(first, next) {
+  const normalize = value => String(value).trim().toLowerCase();
+  const firstChannel = first.canonicalChannel || first.channelName;
+  const nextChannel = next.canonicalChannel || next.channelName;
+  if (firstChannel && nextChannel && normalize(firstChannel) !== normalize(nextChannel)) return first;
+  if (ATTRIBUTION_FIELDS.some(key => first[key] && next[key] && normalize(first[key]) !== normalize(next[key]))) return first;
+  const extras = ATTRIBUTION_FIELDS.filter(key => !first[key] && next[key]);
+  return extras.length ? { ...first, ...Object.fromEntries(extras.map(key => [key, next[key]])) } : first;
 }
 
 function dedupeByPlaybackIdentity(rows, { keepUnkeyed = false } = {}) {
@@ -137,6 +166,8 @@ function dedupeByPlaybackIdentity(rows, { keepUnkeyed = false } = {}) {
       out.push(row);
       continue;
     }
+    const index = seen.get(identity);
+    out[index] = enrichPlaybackAttribution(out[index], row);
   }
   return out;
 }
@@ -1625,8 +1656,10 @@ function deduplicateResolutions(streams) {
       continue;
     }
 
-    // Deduplicate identical playback URLs for Vavoo & SKTech
-    if (s.url && seenUrls.has(`${s._source || s.name}:${s.url}`)) {
+    const requestIdentity = s.url && JSON.stringify([s._source || s.name, playbackIdentity(s)]);
+    const context = JSON.stringify(playbackContext(s));
+    // Deduplicate identical playback requests for Vavoo & SKTech
+    if (requestIdentity && seenUrls.has(requestIdentity)) {
       continue;
     }
 
@@ -1635,7 +1668,7 @@ function deduplicateResolutions(streams) {
     if (isSktech) {
       const resM = rawTitle.match(/\b(1080p|720p|540p|480p|360p|240p|144p)\b/);
       if (!resM) {
-        if (s.url) seenUrls.add(`${s._source || s.name}:${s.url}`);
+        if (requestIdentity) seenUrls.add(requestIdentity);
         dedupedStreams.push(s);
         continue;
       }
@@ -1647,11 +1680,11 @@ function deduplicateResolutions(streams) {
       }
 
       // Keep both 1080p and 720p per stream feed, preventing duplicate identical resolutions
-      const baseKey = `sktech:${s.name || ''}:${resTag}:${rawTitle.replace(/\b(1080p|720p|540p|480p|360p|240p|144p)\b/g, '').replace(/[\s\(\)\[\]]+/g, ' ').trim()}`;
+      const baseKey = `sktech:${s.name || ''}:${resTag}:${rawTitle.replace(/\b(1080p|720p|540p|480p|360p|240p|144p)\b/g, '').replace(/[\s\(\)\[\]]+/g, ' ').trim()}:${context}`;
 
       if (!streamGroupMap.has(baseKey)) {
         streamGroupMap.set(baseKey, s);
-        if (s.url) seenUrls.add(`${s._source || s.name}:${s.url}`);
+        if (requestIdentity) seenUrls.add(requestIdentity);
         dedupedStreams.push(s);
       }
       continue;
@@ -1666,7 +1699,7 @@ function deduplicateResolutions(streams) {
       const channelIdent = ChannelIdentityService.parseChannel(s.channelName || s.canonicalChannel || s.title || '');
       const channelKey = channelIdent.identityKey || 'vavoo_channel';
       const clusterKey = getVavooClusterKey(s);
-      const baseKey = `vavoo:${channelKey}:${resTag}:${clusterKey}:${lang}`;
+      const baseKey = `vavoo:${channelKey}:${resTag}:${clusterKey}:${lang}:${context}`;
 
       if (streamGroupMap.has(baseKey)) {
         const existing = streamGroupMap.get(baseKey);
@@ -1676,14 +1709,14 @@ function deduplicateResolutions(streams) {
           if (idx !== -1) {
             dedupedStreams[idx] = s;
             streamGroupMap.set(baseKey, s);
-            if (s.url) seenUrls.add(`${s._source || s.name}:${s.url}`);
+            if (requestIdentity) seenUrls.add(requestIdentity);
           }
         }
         continue;
       }
 
       streamGroupMap.set(baseKey, s);
-      if (s.url) seenUrls.add(`${s._source || s.name}:${s.url}`);
+      if (requestIdentity) seenUrls.add(requestIdentity);
       dedupedStreams.push(s);
     }
   }
@@ -2515,6 +2548,7 @@ module.exports = {
   // Exported for direct unit testing of the resolution deduplication algorithm
   // without requiring a live container / IoC / match-cache setup.
   deduplicateResolutions,
+  dedupeByPlaybackIdentity,
   applyParsedPlaylistQuality,
   evaluatePlaylistLiveness,
   parseMediaSequenceAndDuration,
