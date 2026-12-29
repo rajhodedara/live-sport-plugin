@@ -3,6 +3,7 @@
 const BaseProvider = require('./BaseProvider');
 const MatchEntity = require('../domain/MatchEntity');
 const StreamEntity = require('../domain/StreamEntity');
+const { mapWithConcurrency } = require('../services/BoundedMap');
 const { BASE_URL } = require('../config');
 const { extractTeamsFromTitle } = require('../services/TeamNameExtractor');
 const { isTransientStatus, isTransientError } = require('../services/retry');
@@ -246,8 +247,9 @@ class PitSportProvider extends BaseProvider {
     const streamReferer = 'https://embdlol.st/';
     const streamOrigin = 'https://embdlol.st';
 
-    for (let i = 0; i < videos.length; i++) {
-      const video = videos[i];
+    const signal = AbortSignal.timeout(10000);
+    const feeds = await mapWithConcurrency(videos, 3, async (video, i) => {
+      const rows = [];
       const embedUrl = video.embedUrl.trim();
       const label = video.label || (videos.length > 1 ? `Feed ${i + 1}` : 'PitSport');
       const streamLabel = matchTitle ? `${matchTitle} (${label})` : `PitSport - ${label}`;
@@ -258,6 +260,7 @@ class PitSportProvider extends BaseProvider {
 
       if (watchId) {
         try {
+          signal.throwIfAborted();
           const watchRes = await this.proxyFetch(this.watchApiUrl, {
             method: 'POST',
             headers: {
@@ -268,7 +271,8 @@ class PitSportProvider extends BaseProvider {
               'Accept': 'application/json'
             },
             body: JSON.stringify({ watchId }),
-            timeoutMs: 10000
+            timeoutMs: 10000,
+            signal
           });
 
           if (watchRes && !watchRes.ok && isTransientStatus(watchRes.status)) {
@@ -303,7 +307,7 @@ class PitSportProvider extends BaseProvider {
               s._source = this.sourceName;
               s.sourceName = this.sourceName;
               s.channelName = channelName;
-              streams.push(s);
+              rows.push(s);
             }
           }
         } catch (watchErr) {
@@ -321,8 +325,10 @@ class PitSportProvider extends BaseProvider {
       webStream._source = this.sourceName;
       webStream.sourceName = this.sourceName;
       webStream.channelName = label;
-      streams.push(webStream);
-    }
+      rows.push(webStream);
+      return rows;
+    });
+    streams.push(...feeds.flat());
 
     // The stream resolver preserves the web option, but shortens its TTL when
     // no direct feed survives an inconclusive hop. This hint is internal to

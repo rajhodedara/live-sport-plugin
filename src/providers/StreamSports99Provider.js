@@ -1,6 +1,7 @@
 const BaseProvider = require('./BaseProvider');
 const MatchEntity = require('../domain/MatchEntity');
 const StreamEntity = require('../domain/StreamEntity');
+const { mapWithConcurrency } = require('../services/BoundedMap');
 const { parseTimezone } = require('../timezone');
 
 // Kickoff window: the upstream API lists fixtures days ahead; most never get
@@ -141,12 +142,14 @@ class StreamSports99Provider extends BaseProvider {
       if (item && item.channels && Array.isArray(item.channels)) {
 
 
-        for (const [idx, ch] of item.channels.entries()) {
+        const signal = AbortSignal.timeout(10000);
+        const feeds = await mapWithConcurrency(item.channels, 3, async (ch, idx) => {
           if (ch && typeof ch.url === 'string' && ch.url) {
 
             // --- INTERNAL FALLBACK ---
             console.log("[DEBUG SS99] ENTERING EXTRACTION TRY BLOCK FOR", ch.url);
             try {
+              signal.throwIfAborted();
               const { safeFetch } = require('../services/ProviderOutbound');
               const playerRes = await safeFetch(ch.url, {
                 headersTimeout: 15000, bodyTimeout: 15000,
@@ -154,7 +157,7 @@ class StreamSports99Provider extends BaseProvider {
                   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
                   'Referer': 'https://streamsports99.fun/'
                 },
-                signal: AbortSignal.timeout(10000)
+                signal
               });
               
               console.log(`[DEBUG SS99] playerRes.ok: ${playerRes.ok}, status: ${playerRes.status}`);
@@ -188,7 +191,7 @@ class StreamSports99Provider extends BaseProvider {
                     console.log(`[DEBUG SS99] vars: ${vars.length}, m3u8Url length: ${m3u8Url.length}`);
                     
                     if (m3u8Url) {
-                      streams.push(new StreamEntity({
+                      return new StreamEntity({
                         name: `StreamSports99`,
                         title: ch.channel_name || `VIP Stream ${idx + 1}`,
                         url: m3u8Url,
@@ -203,8 +206,7 @@ class StreamSports99Provider extends BaseProvider {
                           }
                         },
                         resolution: 'HD'
-                      }));
-                      continue;
+                      });
                     }
                   }
                 }
@@ -214,14 +216,16 @@ class StreamSports99Provider extends BaseProvider {
             }
             
             // Fallback to web player link if extraction fails
-            streams.push(new StreamEntity({
+            return new StreamEntity({
               name: `StreamSports99`,
               title: ch.channel_name || `VIP Stream ${idx + 1} (Web Player)`,
               externalUrl: ch.url,
               resolution: 'HD'
-            }));
+            });
           }
-        }
+          return null;
+        });
+        return feeds.filter(Boolean);
       }
     } catch (err) {
       console.error(`[${this.name}] resolveStream failed for ${sourceId}:`, err.message);
