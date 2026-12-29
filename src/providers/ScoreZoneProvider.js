@@ -678,6 +678,10 @@ class ScoreZoneProvider extends BaseProvider {
     return playable.map(ch => new StreamEntity({
       name: 'ScoreZone',
       title: `ScoreZone | ${ch.name}${ch.quality ? ' — ' + ch.quality : ''}`,
+      channelName: String(ch.name || '').replace(/\s+(?:[-–—]\s*)?\(?(?:\d{3,4}p\d{0,2}|[48]K|UHD|FHD|HD|SD)\)?$/i, ''),
+      resolution: ch.quality,
+      language: ch.language,
+      country: ch.country,
       url: `${BASE_URL}/api/scorezone/manifest/${encodeURIComponent(effectiveSourceId)}/${encodeURIComponent(ch.id)}.m3u8`,
       behaviorHints: {
         notWebReady: false,

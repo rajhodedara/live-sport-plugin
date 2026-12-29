@@ -54,7 +54,7 @@ const COUNTRY_RULES = [
 
   // United States - Hispanic / Spanish
   {
-    regex: /\b(Telemundo|Univision|TUDN|FOX Deportes|NBC UNIVERSO|GOLTV)\b/i,
+    regex: /\b(Telemundo|Univision|TUDN|FOX Deportes|ESPN Deportes|NBC UNIVERSO|GOLTV)\b/i,
     flag: '🇺🇸',
     name: 'US',
     country: 'United States',
@@ -138,7 +138,7 @@ const COUNTRY_RULES = [
 
   // Spain
   {
-    regex: /\b(Spain|España|Movistar|#Vamos|Vamos|TVE La 1|Teledeporte|Deportes|Liga de Campeones)\b/i,
+    regex: /\b(Spain|España|Movistar|#Vamos|Vamos|TVE La 1|Teledeporte|Liga de Campeones)\b/i,
     flag: '🇪🇸',
     name: 'ES',
     country: 'Spain',

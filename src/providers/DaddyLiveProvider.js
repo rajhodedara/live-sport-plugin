@@ -675,7 +675,7 @@ class DaddyLiveProvider extends BaseProvider {
    * one from the proxy URL on the manifest request and the one from the hints on
    * every segment request — they have to agree to stay on its allow-list.
    */
-  _buildManifestStream(m3u8Url, referer, sourceId, channelName) {
+  _buildManifestStream(m3u8Url, referer, sourceId, channelName, src = {}) {
     let origin = '';
     try {
       origin = new URL(referer).origin;
@@ -685,6 +685,11 @@ class DaddyLiveProvider extends BaseProvider {
 
     return new StreamEntity({
       name: 'DaddyLive',
+      channelName,
+      canonicalChannel: src.canonicalChannel,
+      country: src.countryName || src.country,
+      countryCode: src.countryCode,
+      language: src.language,
       title: channelName ? `DaddyLive (${channelName})` : `DaddyLive Stream ${sourceId}`,
       url: `${BASE_URL}/api/manifest?url=${encodeURIComponent(m3u8Url)}&referer=${encodeURIComponent(referer)}&origin=${encodeURIComponent(origin)}&hlsua=${encodeURIComponent(UA)}`,
       behaviorHints: {
@@ -1245,7 +1250,8 @@ class DaddyLiveProvider extends BaseProvider {
                   m3u8Url,
                   referer,
                   sourceId,
-                  channelName
+                  channelName,
+                  src
                 );
 
                 if (registryReferer) {
@@ -1285,6 +1291,11 @@ class DaddyLiveProvider extends BaseProvider {
       const label = channelName ? `DaddyLive (${channelName}) (Web Player)` : `DaddyLive Stream ${sourceId} (Web Player)`;
       streams.push(new StreamEntity({
         name: 'DaddyLive',
+        channelName,
+        canonicalChannel: src.canonicalChannel,
+        country: src.countryName || src.country,
+        countryCode: src.countryCode,
+        language: src.language,
         title: label,
         externalUrl: `/watch?url=${encodeURIComponent(fallbackUrl)}&title=${encodeURIComponent(matchTitle || 'DaddyLive Stream')}`,
         resolution: 'HD'

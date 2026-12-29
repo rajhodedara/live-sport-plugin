@@ -22,64 +22,31 @@ function detectChannelCountry(channelName) {
   return ChannelCountryService.detectChannelCountry(channelName);
 }
 
+const CHANNEL_PLACEHOLDER = /^(?:extract(?:ed)?|web(?:\s+(?:player|stream))?|live(?:\s+(?:event|channel|stream))?|direct(?:\s+stream)?|browser|auto|event|ok\.ru|(?:\d{3,4}p\d{0,2}|sd|hd|fhd|uhd|4k(?:\s+uhd)?|8k)|(?:[\w.]+\s+)?(?:server|stream|feed|channel|mirror)(?:\s*#?\d+)?|home(?:\s+feed)?|away(?:\s+feed)?)$/i;
+
 function resolveRowLanguageContext(row, match, isChannelCard) {
-  if (!row || typeof row !== 'object') {
-    return { channelName: '', countryInfo: null, canonicalLang: '' };
-  }
-  const originalTitle = row.title || '';
-  const explicitChannel = [row.canonicalChannel, row.channelName]
-    .find(value => typeof value === 'string' && value.trim() &&
-      ![match?.title, match?.baseTitle].some(event => typeof event === 'string' &&
-        event.trim().toLowerCase() === value.trim().toLowerCase())) || '';
-  let channelName = explicitChannel.trim();
-  if (originalTitle && !channelName) {
-    const titleChannelMatch = originalTitle.match(/\(([^)]+)\)/);
-    if (titleChannelMatch && titleChannelMatch[1]) {
-      const inner = titleChannelMatch[1];
-      if (!/^(?:\d{3,4}p\d{0,2}|sd|hd|fhd|uhd|4k(?:\s+uhd)?|8k|live\s+event|event|live\s+stream|stream\s*\d*)$/i.test(inner) && inner !== 'Auto' && !inner.toLowerCase().startsWith('stream')) {
-        channelName = inner;
-      } else {
-        const bracketName = originalTitle.match(/^\s*\[([^\]]{2,40})\]/);
-        if (bracketName && bracketName[1] &&
-            !/^(?:\d{3,4}p\d{0,2}|sd|hd|fhd|uhd|4k(?:\s+uhd)?|8k)$/i.test(bracketName[1].trim())) {
-          channelName = bracketName[1].trim();
-        }
-      }
-    } else if (!originalTitle.includes('Stream') && !originalTitle.includes('Auto')) {
-      channelName = originalTitle;
-    }
-  }
-  const isChannelCardTitle = Boolean(match && isChannelCard);
-  if (isChannelCardTitle && row.canonicalChannel) {
-    channelName = row.canonicalChannel;
-  } else if (!channelName && isChannelCardTitle) {
-    channelName = row.canonicalChannel || row.channelName || (match && match.title) || '';
-  }
-
-  let countryInfo = null;
-  if (row.group && !/^(?:live tv|general|channels|networks|other|multi-region)$/i.test(String(row.group).trim())) {
-    countryInfo = detectChannelCountry(row.group);
-  }
-  if (!countryInfo && row.country) {
-    countryInfo = detectChannelCountry(row.country);
-  }
-  if (!countryInfo && row.channelName) {
-    countryInfo = detectChannelCountry(row.channelName);
-  }
-  if (!countryInfo && channelName) {
-    channelName = channelName.trim();
-    countryInfo = detectChannelCountry(channelName);
-  }
-  if (!countryInfo) {
-    const fallbackChannel = row.canonicalChannel || row.channelName || (match && match.title) || '';
-    if (fallbackChannel) {
-      countryInfo = detectChannelCountry(fallbackChannel);
-    }
-  }
-
-  const rawLang = row.language || (countryInfo && countryInfo.language) || '';
-  const canonicalLang = canonicalLanguage(rawLang);
-  return { channelName, countryInfo, canonicalLang };
+  if (!row || typeof row !== 'object') return { channelName: '', countryInfo: null, canonicalLang: '' };
+  const channelLabel = value => {
+    if (typeof value !== 'string') return '';
+    const label = value.trim();
+    if (!label || CHANNEL_PLACEHOLDER.test(label)) return '';
+    if (!isChannelCard && (/\s(?:vs\.?|versus)\s/i.test(label) ||
+        [match?.title, match?.baseTitle].some(event => typeof event === 'string' &&
+          event.trim().toLowerCase() === label.toLowerCase()))) return '';
+    return label;
+  };
+  const explicitChannel = channelLabel(row.canonicalChannel) || channelLabel(row.channelName) ||
+    (isChannelCard ? channelLabel(match?.title) : '');
+  // Older providers carry UI labels in titles. A title fragment may be useful
+  // for display but is not evidence of the event's commentary locale.
+  const title = String(row.title || '');
+  const displayChannel = explicitChannel || channelLabel(title.match(/\(([^)]+)\)/)?.[1]) ||
+    channelLabel(title.match(/^\s*\[([^\]]{2,40})\]/)?.[1]);
+  const countryInfo = ChannelCountryService.getCountryInfo(row.countryCode || row.country) ||
+    ChannelCountryService.getCountryInfo(row.group) ||
+    (explicitChannel ? detectChannelCountry(explicitChannel) : null);
+  const canonicalLang = canonicalLanguage(row.language || countryInfo?.language || '');
+  return { channelName: displayChannel, countryInfo, canonicalLang, explicitChannel };
 }
 
 function isEventStreamSource(src) {
@@ -344,7 +311,7 @@ async function dispatchToProvider(sourceName, src, match, opts = {}) {
     }
   } else if (sourceName === 'cdnlive') {
     const provider = container.resolve('cdnLiveProvider');
-    resStreams = await provider.resolveStream(src.id, match.category, match.title);
+    resStreams = await provider.resolveStream(src.id, match.category, match.title, src);
   } else if (sourceName === 'streamsports99') {
     const provider = container.resolve('streamSports99Provider');
     resStreams = await provider.resolveStream(src.id, match.category, match.title);
@@ -402,6 +369,9 @@ async function dispatchToProvider(sourceName, src, match, opts = {}) {
   } else if (sourceName === 'sportsbite') {
     const provider = container.resolve('sportsBiteProvider');
     resStreams = await provider.resolveStream(src.id, match.category, match.title, src);
+    if (src.language && Array.isArray(resStreams)) {
+      for (const row of resStreams) if (!row.language) row.language = src.language;
+    }
   } else if (sourceName === 'sportzx') {
     const provider = container.resolve('sportzxProvider');
     resStreams = await provider.resolveStream(src.id, match.category, match.title, src);
@@ -2162,42 +2132,12 @@ async function handleStream(type, id, config) {
     else if (s._source === 'pitsport' || sTitleLower.includes('pitsport')) providerName = 'PitSport';
     else if (s._source === 'sportsbite' || sTitleLower.includes('sportsbite')) providerName = 'SportsBite';
 
-    let originalTitle = s.title || '';
-    // The provider's explicit broadcaster is stronger evidence than the first
-    // parenthesized title fragment, which is often the event name (PitSport
-    // and PPV.st both put the fixture inside parentheses).
-    const explicitChannel = [s.canonicalChannel, s.channelName]
-      .find(value => typeof value === 'string' && value.trim() &&
-        ![match?.title, match?.baseTitle].some(event => typeof event === 'string' &&
-          event.trim().toLowerCase() === value.trim().toLowerCase())) || '';
-    let channelName = explicitChannel.trim();
-    let viewersText = '';
-    if (originalTitle) {
-      const vMatch = originalTitle.match(/👥\s*\d+\s*Viewers/);
-      if (vMatch) viewersText = `\n${vMatch[0]}`;
-
-      const titleChannelMatch = !channelName && originalTitle.match(/\(([^)]+)\)/);
-      if (titleChannelMatch && titleChannelMatch[1]) {
-        const inner = titleChannelMatch[1];
-        // Skip resolution/bitrate placeholders and Auto/stream markers — they
-        // are quality tags, not channel names (e.g. "(FHD)").
-        if (!/^(?:\d{3,4}p\d{0,2}|sd|hd|fhd|uhd|4k(?:\s+uhd)?|8k|live\s+event|event|live\s+stream|stream\s*\d*)$/i.test(inner) && inner !== 'Auto' && !inner.toLowerCase().startsWith('stream')) {
-          channelName = inner;
-        } else {
-          // Some providers (ak47/fawanews) emit "[CHANNEL NAME] <match title> (HD)":
-          // the only parenthesised group is the quality tag, so the channel name
-          // lives in a leading bracket instead. Without this fallback the row kept
-          // no label at all and looked like a duplicate of the match title.
-          const bracketName = originalTitle.match(/^\s*\[([^\]]{2,40})\]/);
-          if (bracketName && bracketName[1] &&
-              !/^(?:\d{3,4}p\d{0,2}|sd|hd|fhd|uhd|4k(?:\s+uhd)?|8k)$/i.test(bracketName[1].trim())) {
-            channelName = bracketName[1].trim();
-          }
-        }
-      } else if (!channelName && !originalTitle.includes('Stream') && !originalTitle.includes('Auto')) {
-        channelName = originalTitle;
-      }
-    }
+    const originalTitle = s.title || '';
+    const rowLangCtx = getRowLanguageContext(s);
+    let channelName = rowLangCtx.channelName;
+    if (s.channelName && !rowLangCtx.explicitChannel) delete s.channelName;
+    const viewers = originalTitle.match(/👥\s*\d+\s*Viewers/);
+    const viewersText = viewers ? `\n${viewers[0]}` : '';
     // Determine Group
     if (isYouTube) {
       s.name = '▶️ YouTube';
@@ -2206,13 +2146,6 @@ async function handleStream(type, id, config) {
     }
     
     const isChannelCardTitle = Boolean(match && isChannelCard);
-    if (isChannelCardTitle && s.canonicalChannel) {
-      channelName = s.canonicalChannel;
-    } else if (!channelName && isChannelCardTitle) {
-      channelName = s.canonicalChannel || s.channelName || (match && match.title) || '';
-    }
-
-    const rowLangCtx = getRowLanguageContext(s);
     const countryInfo = rowLangCtx.countryInfo;
 
     if (countryInfo) {
@@ -2282,9 +2215,10 @@ async function handleStream(type, id, config) {
     const bitrateText = bitrateLabel ? ` · ${bitrateLabel}` : '';
 
     const partDisplay = partLabel ? ` | 🎬 ${partLabel}` : '';
-    const channelDisplay = channelName ? ` | 📺 ${channelName}${countryTag}${backupTag}${timeshiftTag}` : `${backupTag}${timeshiftTag}`;
+    const feedDisplay = s.feedName ? ` | ${s.feedName}` : '';
+    const channelDisplay = channelName ? ` | 📺 ${channelName}${countryTag}${backupTag}${timeshiftTag}` : `${countryTag}${backupTag}${timeshiftTag}`;
     const displayProviderName = providerName;
-    s.title = `${icon} ${displayProviderName}${serverBadge}${partDisplay}${channelDisplay}\n📺 Quality: ${quality}${bitrateText}${viewersText}${speedText}`;
+    s.title = `${icon} ${displayProviderName}${serverBadge}${partDisplay}${channelDisplay}${feedDisplay}\n📺 Quality: ${quality}${bitrateText}${viewersText}${speedText}`;
     
     // Add behaviorHints to group streams and handle CORS for direct streams
     s.behaviorHints = s.behaviorHints || {};

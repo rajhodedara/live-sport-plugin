@@ -190,6 +190,7 @@ class StreamSports99Provider extends BaseProvider {
                     if (m3u8Url) {
                       streams.push(new StreamEntity({
                         name: `StreamSports99`,
+                        channelName: ch.channel_name, country: ch.country, countryCode: ch.code, language: ch.language,
                         title: ch.channel_name || `VIP Stream ${idx + 1}`,
                         url: m3u8Url,
                         behaviorHints: {
@@ -216,6 +217,7 @@ class StreamSports99Provider extends BaseProvider {
             // Fallback to web player link if extraction fails
             streams.push(new StreamEntity({
               name: `StreamSports99`,
+              channelName: ch.channel_name, country: ch.country, countryCode: ch.code, language: ch.language,
               title: ch.channel_name || `VIP Stream ${idx + 1} (Web Player)`,
               externalUrl: ch.url,
               resolution: 'HD'

@@ -498,7 +498,7 @@ describe('ScoreZoneProvider & Manifest Proxy Test Suite', () => {
           status: 200,
           json: async () => ({
             key: 'k701',
-            channels: [{ id: 'feed1', name: 'Sky Sports Main Event', quality: '1080p', locked: false }]
+            channels: [{ id: 'feed1', name: 'Sky Sports Main Event 1080p', quality: '1080p', locked: false }]
           })
         };
       }
@@ -516,6 +516,7 @@ describe('ScoreZoneProvider & Manifest Proxy Test Suite', () => {
     expect(streams[0].behaviorHints.notWebReady).toBe(false);
     expect(streams[0].behaviorHints.proxyHeaders.request.Referer).toBe('https://scorezonetv.live/');
     expect(streams[0].behaviorHints.proxyHeaders.request.Origin).toBe('https://scorezonetv.live');
+    expect(streams[0]).toMatchObject({ channelName: 'Sky Sports Main Event', resolution: '1080p' });
   });
 
   // 19. scoreZoneStream source uses ProviderOutbound guarded egress
