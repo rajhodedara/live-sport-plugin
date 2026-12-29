@@ -1184,7 +1184,7 @@ async function verifyStreams(streams, cacheKey, m3u8Parser, resolveCache, opts =
         keptUnverified++;
         return opts.requireLivePlaylist ? null : { ...s, isBackup: true, _verificationPending: true };
       }
-      const verifyDeadlineAt = probeStartDeadlineAt;
+      const verifyDeadlineAt = Math.min(opts.deadlineAt ?? Infinity, Date.now() + VERIFY_TOTAL_BUDGET_MS);
       try {
         const result = await withRetry(
           () => runVerificationAttempt(targetUrl, reqHeaders, verifyDeadlineAt, opts),
