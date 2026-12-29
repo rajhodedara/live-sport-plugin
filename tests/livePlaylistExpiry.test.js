@@ -41,3 +41,10 @@ test('a budget-exhausted row is an unverified backup with a short cache lifetime
   cache.noteSuccess(key);
   expect(cache.entries.get(key).expiresAt - Date.now()).toBeLessThanOrEqual(2000);
 });
+
+test('a DASH manifest for a live event is not held to HLS rules', async () => {
+  const dash = { ...row, url: 'https://addon.fixture.test/api/manifest.mpd?url=https%3A%2F%2Fcdn.fixture.test%2Flive.mpd' };
+  container.resolve('timStreamsProvider').resolveStream.mockResolvedValue([dash]);
+  safeFetch.mockResolvedValue({ status: 200, text: async () => '<?xml version="1.0"?><MPD type="dynamic"></MPD>' });
+  expect(await mint('live')).toMatchObject([dash]);
+});

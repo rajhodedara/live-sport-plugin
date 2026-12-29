@@ -1126,7 +1126,7 @@ async function verifyStreams(streams, cacheKey, m3u8Parser, resolveCache, opts =
 
     // ScoreZone's local route is checked at its guarded upstream probe, not by dialing the addon itself.
     if (opts.liveEvent && s._source === 'scorezone' && s.url.includes('/api/scorezone/manifest/')) return s;
-    const knownHls = opts.liveEvent && /\.m3u8(?:[?#]|$)|\/api\/manifest(?:[?./]|$)/i.test(s.url);
+    const knownHls = opts.liveEvent && !/\.mpd\b/i.test(s.url) && /\.m3u8(?:[?#]|$)|\/api\/manifest(?:[?./]|$)/i.test(s.url);
     const requireLivePlaylist = opts.requireLivePlaylist || knownHls;
     // We only pre-flight check direct live streams (m3u8 urls). Web player links or direct VODs are kept blindly.
     if (!requireLivePlaylist && (s.url.includes('/watch?') || s.url.includes('.mp4') || s.url.includes('pixeldrain.com') || s.url.includes('okcdn.ru') || s.url.includes('vkuser.net') || s.url.includes('mycdn.me') || s._source === 'hockeyreplays' || (s.behaviorHints && s.behaviorHints.notWebReady === false && s._source !== 'cdnlive'))) return s;
