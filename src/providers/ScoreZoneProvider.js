@@ -172,8 +172,8 @@ class ScoreZoneProvider extends BaseProvider {
       this.fetchMatches = this.circuitBreaker.wrapSync(`${this.name}_fetchMatches`, async () => {
         return this._getMatchesInternal();
       });
-      this.fetchStreams = this.circuitBreaker.wrap(`${this.name}_fetchStreams`, async (sourceId, category, title, src) => {
-        return this._resolveStreamInternal(sourceId, category, title, src);
+      this.fetchStreams = this.circuitBreaker.wrap(`${this.name}_fetchStreams`, async (sourceId, category, title, src, opts) => {
+        return this._resolveStreamInternal(sourceId, category, title, src, opts);
       }, {
         // Local admission/timeout failures must reach the source cache as
         // inconclusive, not become the breaker's null fallback. Opossum's
@@ -234,7 +234,10 @@ class ScoreZoneProvider extends BaseProvider {
       return { verdict: 'inconclusive', status: res.status };
     }
 
-    if (typeof body === 'string' && body.includes('#EXT')) return { verdict: 'ok', status: res.status };
+    if (typeof body === 'string' && body.includes('#EXT')) {
+      if (options.liveEvent && body.includes('#EXT-X-ENDLIST')) return { verdict: 'dead', status: res.status };
+      return { verdict: 'ok', status: res.status };
+    }
     // A live MPEG-TS feed never contains '#EXT'. Hitting the byte cap proves
     // media flowed instead of a 200 error page, so keep it.
     if (res.bodyTruncated === true) return { verdict: 'ok', status: res.status };
@@ -481,14 +484,14 @@ class ScoreZoneProvider extends BaseProvider {
     return matches;
   }
 
-  async resolveStream(sourceId, matchCategory, matchTitle, src) {
+  async resolveStream(sourceId, matchCategory, matchTitle, src, opts = {}) {
     if (this.fetchStreams && typeof this.fetchStreams.fire === 'function') {
-      return await this.fetchStreams.fire(sourceId, matchCategory, matchTitle, src);
+      return await this.fetchStreams.fire(sourceId, matchCategory, matchTitle, src, opts);
     }
-    return await this._resolveStreamInternal(sourceId, matchCategory, matchTitle, src);
+    return await this._resolveStreamInternal(sourceId, matchCategory, matchTitle, src, opts);
   }
 
-  async _resolveStreamInternal(sourceId, matchCategory, matchTitle, src) {
+  async _resolveStreamInternal(sourceId, matchCategory, matchTitle, src, opts = {}) {
     if (!sourceId || typeof sourceId !== 'string') return [];
 
     if (sourceId.startsWith('sz_iptv_')) {
@@ -660,12 +663,16 @@ class ScoreZoneProvider extends BaseProvider {
     // built from the channels API alone, so an expired or pulled feed stayed
     // clickable until the resolver cache turned over.
     let playable = unlocked;
+    const unprobed = new Set();
     if (unlocked.length > 0 && this._probeEnabled()) {
       const probeDeadline = Date.now() + PROBE_BUDGET_MS;
       const probed = await mapWithConcurrency(unlocked, PROBE_CONCURRENCY, async (ch) => {
         const remaining = probeDeadline - Date.now();
-        if (remaining < 500) return ch;
-        const probe = await this._probeEventFeed(meta, ch.id, { timeoutMs: remaining });
+        if (remaining < 500) {
+          unprobed.add(ch.id);
+          return ch;
+        }
+        const probe = await this._probeEventFeed(meta, ch.id, { timeoutMs: remaining, liveEvent: opts.liveEvent });
         if (probe.verdict === 'dead') {
           console.warn(`[ScoreZone] Dropped dead feed (${probe.status || 'no-response'}): ${ch.name}`);
           return null;
@@ -675,7 +682,7 @@ class ScoreZoneProvider extends BaseProvider {
       playable = probed.filter(Boolean);
     }
 
-    return playable.map(ch => new StreamEntity({
+    return playable.map(ch => Object.assign(new StreamEntity({
       name: 'ScoreZone',
       title: `ScoreZone | ${ch.name}${ch.quality ? ' — ' + ch.quality : ''}`,
       url: `${BASE_URL}/api/scorezone/manifest/${encodeURIComponent(effectiveSourceId)}/${encodeURIComponent(ch.id)}.m3u8`,
@@ -691,7 +698,7 @@ class ScoreZoneProvider extends BaseProvider {
       },
       sourceName: 'scorezone',
       _source: 'scorezone'
-    }));
+    }), unprobed.has(ch.id) ? { isBackup: true, _verificationPending: true } : {}));
   }
 }
 

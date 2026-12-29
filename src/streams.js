@@ -395,7 +395,7 @@ async function dispatchToProvider(sourceName, src, match, opts = {}) {
     resStreams = await provider.resolveStream(src.id, match.category, match.title, src);
   } else if (sourceName === 'scorezone') {
     const provider = container.resolve('scorezoneProvider');
-    resStreams = await provider.resolveStream(src.id, match.category, match.title, src);
+    resStreams = await provider.resolveStream(src.id, match.category, match.title, src, opts);
   } else if (sourceName === 'pitsport') {
     const provider = container.resolve('pitSportProvider');
     resStreams = await provider.resolveStream(src.id, match.category, match.title, src);
@@ -1101,7 +1101,7 @@ async function verifyRecentEventSegment(playlistText, playlistUrl, reqHeaders, v
 async function verifyStreams(streams, cacheKey, m3u8Parser, resolveCache, opts = {}) {
   // No new probe starts after the shared budget is spent; those streams are kept
   // unverified (same policy as a 403 with no referer) instead of being dropped.
-  const probeStartDeadlineAt = Date.now() + VERIFY_TOTAL_BUDGET_MS;
+  const probeStartDeadlineAt = Math.min(opts.deadlineAt ?? Infinity, Date.now() + VERIFY_TOTAL_BUDGET_MS);
   let keptUnverified = 0;
 
   const checkedStreams = await mapWithConcurrency(streams, VERIFY_CONCURRENCY, async (s) => {
@@ -1124,8 +1124,12 @@ async function verifyStreams(streams, cacheKey, m3u8Parser, resolveCache, opts =
       return null;
     }
 
+    // ScoreZone's local route is checked at its guarded upstream probe, not by dialing the addon itself.
+    if (opts.liveEvent && s._source === 'scorezone' && s.url.includes('/api/scorezone/manifest/')) return s;
+    const knownHls = opts.liveEvent && !/\.mpd\b/i.test(s.url) && /\.m3u8(?:[?#]|$)|\/api\/manifest(?:[?./]|$)/i.test(s.url);
+    const requireLivePlaylist = opts.requireLivePlaylist || knownHls;
     // We only pre-flight check direct live streams (m3u8 urls). Web player links or direct VODs are kept blindly.
-    if (!opts.requireLivePlaylist && (s.url.includes('/watch?') || s.url.includes('.mp4') || s.url.includes('pixeldrain.com') || s.url.includes('okcdn.ru') || s.url.includes('vkuser.net') || s.url.includes('mycdn.me') || s._source === 'hockeyreplays' || (s.behaviorHints && s.behaviorHints.notWebReady === false && s._source !== 'cdnlive'))) return s;
+    if (!requireLivePlaylist && (s.url.includes('/watch?') || s.url.includes('.mp4') || s.url.includes('pixeldrain.com') || s.url.includes('okcdn.ru') || s.url.includes('vkuser.net') || s.url.includes('mycdn.me') || s._source === 'hockeyreplays' || (s.behaviorHints && s.behaviorHints.notWebReady === false && s._source !== 'cdnlive'))) return s;
 
     let targetUrl = s.url;
     let referer = '';
@@ -1176,7 +1180,10 @@ async function verifyStreams(streams, cacheKey, m3u8Parser, resolveCache, opts =
       // sample used to drop a stream that plays perfectly well, and then
       // negative-cache it. Retry the transient answers, within a budget that
       // keeps the whole verification inside handleStream's soft deadline.
-      if (Date.now() >= probeStartDeadlineAt) { keptUnverified++; return opts.requireLivePlaylist ? null : s; }
+      if (Date.now() >= probeStartDeadlineAt) {
+        keptUnverified++;
+        return opts.requireLivePlaylist ? null : { ...s, isBackup: true, _verificationPending: true };
+      }
       const verifyDeadlineAt = Math.min(opts.deadlineAt ?? Infinity, Date.now() + VERIFY_TOTAL_BUDGET_MS);
       try {
         const result = await withRetry(
@@ -1258,7 +1265,7 @@ async function verifyStreams(streams, cacheKey, m3u8Parser, resolveCache, opts =
         // A 403 with no referer available at all is not proof of a dead stream,
         // so keep it and let the client try (failing over costs less than
         // silently discarding a working source).
-        if (!opts.requireLivePlaylist && res.status === 403 && !referer) {
+        if (!requireLivePlaylist && res.status === 403 && !referer) {
           console.log(`[Filter] Keeping stream despite 403 (no referer available): ${targetUrl}`);
           return s;
         }
@@ -1280,7 +1287,8 @@ async function verifyStreams(streams, cacheKey, m3u8Parser, resolveCache, opts =
       // Some CDNs (like lb8.strmd.st) return 200 OK with "Not found" when token is expired.
       // If it doesn't contain #EXT or <MPD (for DASH manifests), it's not a valid playlist.
       const isMpd = targetUrl.includes('.mpd') || bodySample.includes('<MPD') || bodySample.includes('<mpd');
-      if (opts.requireLivePlaylist && (res.status !== 200 || !bodySample.trimStart().startsWith('#EXTM3U') ||
+      const sampledLiveHls = opts.liveEvent && bodySample.trimStart().startsWith('#EXTM3U');
+      if ((requireLivePlaylist || sampledLiveHls) && (res.status !== 200 || !bodySample.trimStart().startsWith('#EXTM3U') ||
           !/^(?:#EXTINF:|#EXT-X-STREAM-INF:)/m.test(bodySample) || bodySample.includes('#EXT-X-ENDLIST'))) {
         if (opts.onVerifyFailure) {
           const reason = bodySample.includes('#EXT-X-ENDLIST') ? 'ended_or_frozen' : 'playlist_invalid';
@@ -1423,14 +1431,19 @@ async function verifyStreams(streams, cacheKey, m3u8Parser, resolveCache, opts =
   if (keptUnverified > 0) {
     console.log(`[Filter] Verify budget spent before probing ${keptUnverified} stream(s); kept unverified`);
   }
-  return checkedStreams.filter(Boolean);
+  const accepted = checkedStreams.filter(Boolean);
+  return accepted.some(row => row._verificationPending) ? markPartialStreams(accepted) : accepted;
 }
 
 // Mint streams for a single source and health-verify them before they enter the
 // cache, so verification runs once per mint instead of on every request.
 async function mintVerifiedSources(src, match, config, cacheKey, opts = {}) {
   let inconclusiveReason = null;
-  const options = { ...(opts || {}), onInconclusive(reason) {
+  const catalog = require('./catalog');
+  const liveEvent = !isReplaySource(src.source) && !match?.isChannel && match?.category !== 'networks' &&
+    match?.status !== 'replay' && !catalog.isReplayMatch?.(match) &&
+    (Number(match?.date) > 0 ? Boolean(catalog.isMatchLive?.(match)) : match?.status === 'live');
+  const options = { ...(opts || {}), liveEvent, onInconclusive(reason) {
     if (!inconclusiveReason) inconclusiveReason = reason;
     try {
       const reported = opts?.onInconclusive?.(reason);
@@ -1959,7 +1972,7 @@ async function handleStream(type, id, config) {
   const totalPriority1 = inFlight.filter(f => f.isPriority1).length;
   const targetP1Quorum = Math.min(PRIORITY1_QUORUM, totalPriority1);
   const priority1ReadyCount = (rows = publicationRows()) => new Set(rows
-    .filter(row => isDirectRow(row) && priority1Keys.has(row._sourceKey || row._cacheKey))
+    .filter(row => !row._verificationPending && isDirectRow(row) && priority1Keys.has(row._sourceKey || row._cacheKey))
     .map(row => row._sourceKey || row._cacheKey)).size;
   const remainingBudget = () => Math.max(0, HARD_DEADLINE_MS - (Date.now() - resolutionStartedAt));
   const observeUntil = (predicate) => {
