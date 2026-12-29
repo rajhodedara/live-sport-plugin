@@ -38,6 +38,12 @@ class StreamEntity {
     if (data.canonicalChannel) {
       this.canonicalChannel = data.canonicalChannel;
     }
+    if (data.feedName) {
+      this.feedName = data.feedName;
+    }
+    if (data.countryName) {
+      this.countryName = data.countryName;
+    }
     if (data.channelName) {
       this.channelName = data.channelName;
     }

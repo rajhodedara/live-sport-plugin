@@ -393,7 +393,8 @@ describe('PitSportProvider', () => {
       const streams = await provider.resolveStream('pitsport_102750_jaguars-vs-ravens', 'american_football', 'Jaguars vs Ravens');
       expect(requestedUrl).toBe('https://pitsport.st/api/v1/programs/102750/play');
       expect(streams).toHaveLength(2);
-      expect(streams[0].channelName).toBe('Feed 1');
+      expect(streams[0].channelName).toBeUndefined();
+      expect(streams[0].feedName).toBe('Feed 1');
     });
 
     test('deduplicates video and videos when both are present in play data', async () => {

@@ -460,12 +460,13 @@ class CdnLiveProvider extends BaseProvider {
    * Resolves a CDNLive player URL into a direct StreamEntity with proxyHeaders.
    * Zero server relay: player plays direct from CDN.
    */
-  async resolvePlayer(playerUrl, name) {
+  async resolvePlayer(playerUrl, name, metadata = {}) {
     const streams = [];
     const m3u8Url = await this.decodePlayer(playerUrl);
     if (m3u8Url) {
       streams.push(new StreamEntity({
         name: 'CDNLiveTV',
+        ...metadata,
         title: `CDNLiveTV (${name})`,
         url: m3u8Url,
         behaviorHints: {
@@ -485,6 +486,7 @@ class CdnLiveProvider extends BaseProvider {
     // Always provide web player fallback so both direct stream and webstream are available
     const webFallback = new StreamEntity({
       name: 'CDNLiveTV',
+      ...metadata,
       title: `CDNLiveTV (${name}) (Web Player)`,
       externalUrl: playerUrl,
       resolution: this._detectResolution(name)
@@ -495,11 +497,14 @@ class CdnLiveProvider extends BaseProvider {
     return streams;
   }
 
-  async resolveStream(sourceId, matchCategory, matchTitle) {
+  async resolveStream(sourceId, matchCategory, matchTitle, src = {}) {
     // 24/7 Channel
     if (typeof sourceId === 'string' && sourceId.startsWith(CHANNEL_PREFIX)) {
       const playerUrl = sourceId.slice(CHANNEL_PREFIX.length);
-      return this.resolvePlayer(playerUrl, matchTitle || 'Live Channel');
+      return this.resolvePlayer(playerUrl, matchTitle || 'Live Channel', {
+        channelName: src.channelName || matchTitle, canonicalChannel: src.canonicalChannel,
+        country: src.country, countryCode: src.countryCode, countryFlag: src.countryFlag, language: src.language
+      });
     }
 
     // Live Event
@@ -523,7 +528,9 @@ class CdnLiveProvider extends BaseProvider {
         for (const [idx, ch] of item.channels.entries()) {
           if (!ch || typeof ch.url !== 'string' || !ch.url) continue;
           try {
-            const playerStreams = await this.resolvePlayer(ch.url, ch.channel_name || `CDNLive Stream ${idx + 1}`);
+            const playerStreams = await this.resolvePlayer(ch.url, ch.channel_name || `CDNLive Stream ${idx + 1}`, {
+              channelName: ch.channel_name, country: ch.country, countryCode: ch.code, language: ch.language
+            });
             streams.push(...playerStreams);
           } catch (err) {
             console.warn(`[${this.name}] Failed to resolve channel ${idx + 1}:`, err.message);

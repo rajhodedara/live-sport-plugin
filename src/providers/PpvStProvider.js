@@ -210,6 +210,8 @@ class PpvStProvider extends BaseProvider {
             },
             resolution: src.resolution || 'HD',
             channelName: channelName || undefined,
+            feedName: src.feedName,
+            country: src.country,
             language: typeof src.language === 'string' ? src.language : undefined
           });
           if (isTikTokStream) {
@@ -235,6 +237,8 @@ class PpvStProvider extends BaseProvider {
             title: `${matchTitle || sourceId} (Web Player)`,
             externalUrl: `/watch?url=${encodeURIComponent(embedUrl)}&title=${encodeURIComponent(matchTitle || 'Live Event')}`,
             channelName: typeof src.channelName === 'string' ? src.channelName : undefined,
+            feedName: src.feedName,
+            country: src.country,
             language: typeof src.language === 'string' ? src.language : undefined,
         }));
     }

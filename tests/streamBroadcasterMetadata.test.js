@@ -105,3 +105,32 @@ test('PPV.st provider retains catalog broadcaster and locale for both extracted 
   expect(streams.map(s => s.language)).toEqual(['en', 'en']);
   expect(execFile).toHaveBeenCalledTimes(1);
 });
+
+test.each(['France vs Germany', 'Georgia vs England'])('does not assign a commentary locale from %s', async title => {
+  services.cacheService.findMatch = () => ({ ...event('scorezone'), title, baseTitle: title });
+  services.scorezoneProvider = { resolveStream: async () => [{ title, url: 'https://cdn.fixture.test/live.mp4' }] };
+  const [row] = (await handleStream('tv', 'nuvio_sport_sao-paulo-f1-practice', {})).streams;
+  expect(row.language).toBeUndefined();
+  expect(row.country).toBeUndefined();
+  expect(row.title).not.toContain(`📺 ${title}`);
+});
+
+test.each(['Extract', 'Web Player', 'Live', 'Direct Stream', '1080p', 'Server 2'])('never treats %s as a broadcaster', async label => {
+  services.pitSportProvider = { resolveStream: async () => [{
+    title: `PitSport (${label})`, channelName: label, url: 'https://cdn.fixture.test/live.mp4'
+  }] };
+  const [row] = (await handleStream('tv', 'nuvio_sport_sao-paulo-f1-practice', {})).streams;
+  expect(row.title).not.toContain(`📺 ${label}`);
+  expect(row.channelName).toBeUndefined();
+});
+
+test('keeps ESPN Deportes and the home feed distinct', async () => {
+  services.pitSportProvider = { resolveStream: async () => [{
+    title: 'PitSport', channelName: 'ESPN Deportes', feedName: 'Home', url: 'https://cdn.fixture.test/live.mp4'
+  }] };
+  const [row] = (await handleStream('tv', 'nuvio_sport_sao-paulo-f1-practice', {})).streams;
+  expect(row.countryCode).toBe('US');
+  expect(row.language).toBe('Spanish');
+  expect(row.title).toContain('📺 ESPN Deportes');
+  expect(row.title).toContain('Home');
+});

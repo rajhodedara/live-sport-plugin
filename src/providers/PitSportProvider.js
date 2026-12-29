@@ -256,6 +256,7 @@ class PitSportProvider extends BaseProvider {
       const watchMatch = embedUrl.match(/(?:\/embed\/|\/watch\/|\bv=|\bwatchId=)([a-zA-Z0-9_-]+)/);
       const watchId = watchMatch ? watchMatch[1] : null;
 
+      let broadcaster;
       if (watchId) {
         try {
           const watchRes = await this.proxyFetch(this.watchApiUrl, {
@@ -278,13 +279,18 @@ class PitSportProvider extends BaseProvider {
             const watchJson = typeof watchRes.json === 'function' ? await watchRes.json() : JSON.parse(watchRes.text || '{}');
             if (watchJson && typeof watchJson.url === 'string' && watchJson.url.trim()) {
               const m3u8Url = watchJson.url.trim();
-              const channelName = watchJson.channel?.channelname || label;
-              const title = channelName || matchTitle || 'PitSport Feed';
+              const channel = watchJson.channel;
+              broadcaster = channel?.channelname;
+              const title = broadcaster || streamLabel;
               const proxyUrl = `${BASE_URL}/api/manifest?url=${encodeURIComponent(m3u8Url)}&referer=${encodeURIComponent(streamReferer)}&origin=${encodeURIComponent(streamOrigin)}`;
 
               const s = new StreamEntity({
                 name: 'PitSport',
                 title: title,
+                channelName: broadcaster,
+                feedName: label,
+                language: channel?.language || video.language,
+                country: channel?.country || video.country,
                 url: proxyUrl,
                 behaviorHints: {
                   notWebReady: true,
@@ -302,7 +308,6 @@ class PitSportProvider extends BaseProvider {
               s._isTikTok = true;
               s._source = this.sourceName;
               s.sourceName = this.sourceName;
-              s.channelName = channelName;
               streams.push(s);
             }
           }
@@ -316,11 +321,14 @@ class PitSportProvider extends BaseProvider {
       const webStream = new StreamEntity({
         name: 'PitSport',
         title: `${streamLabel} (Web Player)`,
+        channelName: broadcaster,
+        feedName: label,
+        language: video.language,
+        country: video.country,
         externalUrl: `/watch?url=${encodeURIComponent(embedUrl)}&title=${encodeURIComponent(matchTitle || 'Live Event')}`
       });
       webStream._source = this.sourceName;
       webStream.sourceName = this.sourceName;
-      webStream.channelName = label;
       streams.push(webStream);
     }
 
