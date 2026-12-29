@@ -114,12 +114,41 @@ function isChannelFallbackStream(stream) {
   return CHANNEL_FALLBACK_SOURCES.has(source);
 }
 
+// DRM objects are plain JSON. Canonicalize their keys without changing arrays.
+function sortedPlaybackValue(value) {
+  if (Array.isArray(value)) return value.map(sortedPlaybackValue);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key, sortedPlaybackValue(value[key])]));
+}
+
+function playbackHeaders(headers) {
+  return Object.entries(headers || {}).map(([name, value]) => [name.toLowerCase(), value])
+    .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+}
+
+function playbackContext(row) {
+  const headers = row.behaviorHints?.proxyHeaders;
+  return [playbackHeaders(headers?.request), playbackHeaders(headers?.response),
+    sortedPlaybackValue(row.clearkey), sortedPlaybackValue(row.drm)];
+}
+
 function playbackIdentity(row) {
   if (!row) return null;
   if (row.ytId) return 'yt:' + row.ytId;
-  if (row.url) return 'url:' + row.url;
+  if (row.url) return JSON.stringify(['url', row.url, ...playbackContext(row)]);
   if (row.externalUrl) return 'ext:' + row.externalUrl;
   return null;
+}
+
+const ATTRIBUTION_FIELDS = ['channelName', 'canonicalChannel', 'feedName', 'language', 'country', 'countryCode', 'countryName', 'countryFlag'];
+function enrichPlaybackAttribution(first, next) {
+  const normalize = value => String(value).trim().toLowerCase();
+  const firstChannel = first.canonicalChannel || first.channelName;
+  const nextChannel = next.canonicalChannel || next.channelName;
+  if (firstChannel && nextChannel && normalize(firstChannel) !== normalize(nextChannel)) return first;
+  if (ATTRIBUTION_FIELDS.some(key => first[key] && next[key] && normalize(first[key]) !== normalize(next[key]))) return first;
+  const extras = ATTRIBUTION_FIELDS.filter(key => !first[key] && next[key]);
+  return extras.length ? { ...first, ...Object.fromEntries(extras.map(key => [key, next[key]])) } : first;
 }
 
 function dedupeByPlaybackIdentity(rows, { keepUnkeyed = false } = {}) {
@@ -137,6 +166,8 @@ function dedupeByPlaybackIdentity(rows, { keepUnkeyed = false } = {}) {
       out.push(row);
       continue;
     }
+    const index = seen.get(identity);
+    out[index] = enrichPlaybackAttribution(out[index], row);
   }
   return out;
 }
@@ -2515,6 +2546,7 @@ module.exports = {
   // Exported for direct unit testing of the resolution deduplication algorithm
   // without requiring a live container / IoC / match-cache setup.
   deduplicateResolutions,
+  dedupeByPlaybackIdentity,
   applyParsedPlaylistQuality,
   evaluatePlaylistLiveness,
   parseMediaSequenceAndDuration,
