@@ -17,6 +17,7 @@ const MIN_TTL_MS = 60 * 1000;
 const MAX_TTL_MS = 10 * 60 * 1000;
 const NEGATIVE_TTL_MS = 30 * 1000;
 const MAX_ENTRIES = 200;
+const LINK_EXPIRY_MARGIN_MS = 2000;
 const CHANNEL_MATCH_ID = '__channel__'; // evergreen 24/7 keys survive pruneEnded
 const sharedRevision = value => typeof value === 'string' && /^[a-f0-9-]{36}$/i.test(value) ? value : null;
 const { withTimingWork } = require('./TimingContext');
@@ -152,8 +153,8 @@ class StreamResolveCache {
     this.statsCounters = { hits: 0, misses: 0, negativeHits: 0, deferredHits: 0, deferrals: 0, evictions: 0 };
   }
 
-  _extractTokenRemainingMs(url) {
-    if (!url || typeof url !== 'string') return 0;
+  _extractTokenExpiryMs(url) {
+    if (!url || typeof url !== 'string') return Infinity;
     try {
       let target = url;
       if (target.includes('/api/manifest?') || target.includes('/api/manifest.m3u8?')) {
@@ -165,7 +166,7 @@ class StreamResolveCache {
       if (e && /^\d+$/.test(e)) {
         const exp = parseInt(e, 10);
         const expMs = exp < 1e11 ? exp * 1000 : exp;
-        return expMs - Date.now();
+        return Number.isFinite(expMs) ? expMs : Infinity;
       }
       const ft = u.searchParams.get('ft');
       if (ft && ft.includes('.')) {
@@ -174,7 +175,7 @@ class StreamResolveCache {
           const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
           if (payload && typeof payload.exp === 'number') {
             const expMs = payload.exp < 1e11 ? payload.exp * 1000 : payload.exp;
-            return expMs - Date.now();
+            return Number.isFinite(expMs) ? expMs : Infinity;
           }
         }
       }
@@ -186,11 +187,27 @@ class StreamResolveCache {
         if (parts.length >= 3 && /^\d+$/.test(parts[parts.length - 1])) {
           const exp = parseInt(parts[parts.length - 1], 10);
           const expMs = exp < 1e11 ? exp * 1000 : exp;
-          return expMs - Date.now();
+          return Number.isFinite(expMs) ? expMs : Infinity;
         }
       }
     } catch (_) {}
-    return 0;
+    return Infinity;
+  }
+
+  _extractTokenRemainingMs(url) {
+    const expiry = this._extractTokenExpiryMs(url);
+    return Number.isFinite(expiry) ? expiry - Date.now() : 0;
+  }
+
+  _usableStreams(streams, now = Date.now()) {
+    let linkDeadline = Infinity;
+    const usable = streams.filter(row => {
+      const deadline = this._extractTokenExpiryMs(row?.url) - LINK_EXPIRY_MARGIN_MS;
+      if (deadline <= now) return false;
+      linkDeadline = Math.min(linkDeadline, deadline);
+      return true;
+    });
+    return { usable, linkDeadline };
   }
 
   _ttlFor(sourceName) {
@@ -314,14 +331,16 @@ class StreamResolveCache {
     const expiresAt = Number(remote.expiresAt);
     if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return false;
     const matchId = key.split(':')[1] || '';
-    const streams = Array.isArray(remote.streams) ? remote.streams : [];
+    const { usable: streams, linkDeadline } = this._usableStreams(Array.isArray(remote.streams) ? remote.streams : []);
+    if (remote.status === 'ok' && streams.length === 0) return false;
     const retryReason = remote.status === 'ok' ? webRetryReason(streams) : null;
     this.entries.delete(key);
     const entry = {
       streams: streams.map(cloneStream),
       matchId,
       status: remote.status === 'ok' ? 'ok' : 'failed',
-      expiresAt: retryReason ? Math.min(expiresAt, Date.now() + 2000) : expiresAt,
+      expiresAt: Math.min(expiresAt, linkDeadline, retryReason ? Date.now() + 2000 : Infinity),
+      linkDeadline,
       lastAccess: Date.now(),
       sharedRevision: sharedRevision(remote.revision),
       ...(retryReason ? { retryReason } : {}),
@@ -598,10 +617,11 @@ class StreamResolveCache {
         let ttl = this.negativeTtlMs;
         let localEntry;
         let storedStreams = [];
-        if (Array.isArray(streams) && streams.length > 0) {
+        const { usable, linkDeadline } = this._usableStreams(Array.isArray(streams) ? streams : []);
+        if (usable.length > 0) {
           status = 'ok';
           ttl = this._ttlFor(sourceName);
-          storedStreams = streams.map(clonePublicStream);
+          storedStreams = usable.map(clonePublicStream);
           const partialTtlMs = partialStreamsTtlMs(streams);
           const retryReason = inconclusiveStreamsReason(streams);
           if (retryReason && storedStreams.every(s => s && !s.url && typeof s.externalUrl === 'string')) {
@@ -617,15 +637,11 @@ class StreamResolveCache {
           if (sourceName === 'ppvst' && streams.every(s => s && !s.url && s.externalUrl)) {
             ttl = Math.min(ttl, this.negativeTtlMs);
           }
-          for (const s of streams) {
-            if (s && s.url) {
-              const rem = this._extractTokenRemainingMs(s.url);
-              if (rem > 0) {
-                ttl = Math.min(ttl, Math.max(30000, rem - 45000));
-              }
-            }
+          if (Number.isFinite(linkDeadline)) {
+            const remaining = linkDeadline + LINK_EXPIRY_MARGIN_MS - Date.now();
+            ttl = Math.min(ttl, Math.max(30000, remaining - 45000));
           }
-          localEntry = this._set(key, sourceName, matchId, storedStreams, 'ok', ttl);
+          localEntry = this._set(key, sourceName, matchId, storedStreams, 'ok', ttl, linkDeadline);
           if (partialTtlMs > 0) localEntry.partial = true;
           if (!localEntry.retryReason && localEntry.streams.some(s => s && s.url)) {
             operation.deliveryEntry = localEntry;
@@ -643,15 +659,21 @@ class StreamResolveCache {
         if (claimed && localEntry.partial) {
           await releaseOwnedClaim();
         } else if (claimed && this._sharedAvailable()) {
-          const publish = token => this._sharedJson(
-            _sharedKey(key),
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ streams: status === 'ok' ? storedStreams : [], ttlMs: ttl, status, ownerToken: token }),
-            },
-            2000
-          );
+          const publish = token => {
+            // L2 applies a one-second floor and starts its TTL on receipt.
+            // Reserve the entire RPC window before sharing a signed link.
+            const sharedTtl = Math.min(ttl, localEntry.linkDeadline - Date.now() - 2000);
+            if (sharedTtl < 1000 && Number.isFinite(localEntry.linkDeadline)) return releaseOwnedClaim();
+            return this._sharedJson(
+              _sharedKey(key),
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ streams: status === 'ok' ? storedStreams : [], ttlMs: sharedTtl, status, ownerToken: token }),
+              },
+              2000
+            );
+          };
           const rememberPublication = async result => {
             const revision = result?.ok === true && sharedRevision(result.revision);
             if (!revision) return;
@@ -729,14 +751,15 @@ class StreamResolveCache {
     await p.catch(() => {});
   }
 
-  _set(key, sourceName, matchId, streams, status, ttlMs) {
+  _set(key, sourceName, matchId, streams, status, ttlMs, linkDeadline = Infinity) {
     const now = Date.now();
     this.entries.delete(key);
     const entry = {
       streams: streams.map(cloneStream), // store our own copy
       matchId, status,
       resolvedAt: now,
-      expiresAt: now + ttlMs,
+      expiresAt: Math.min(now + ttlMs, linkDeadline),
+      linkDeadline,
       lastAccess: now
     };
     const retryReason = status === 'ok' ? webRetryReason(streams) : null;
@@ -755,7 +778,7 @@ class StreamResolveCache {
     this.ttl.set(sourceName, next);
     const e = this.entries.get(key);
     if (e && e.status === 'ok' && !e.retryReason && !e.partial && e.expiresAt > Date.now()) {
-      e.expiresAt = Math.max(e.expiresAt, Date.now() + next);
+      e.expiresAt = Math.min(e.linkDeadline, Math.max(e.expiresAt, Date.now() + next));
     }
   }
 
