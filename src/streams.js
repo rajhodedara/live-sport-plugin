@@ -1982,35 +1982,9 @@ async function handleStream(type, id, config) {
     };
   };
 
-  const warmPriority1 = inFlight.filter(f => f.wasWarm);
-  if (targetP1Quorum > 0 && new Set(warmPriority1.map(f => f.key)).size >= targetP1Quorum) {
-    // has() is only a hint: expiry can turn that cheap read into a new mint.
-    // Return when enough actual direct results arrive, bounded even if another
-    // formerly warm key is still being refreshed.
-    const warm = observeUntil(() => {
-      if (inFlight.every(f => f.settled)) return true;
-      const eligible = publicationRows();
-      return priority1ReadyCount(eligible) >= targetP1Quorum;
-    });
-    await settleBefore(warm.promise, Math.min(SOFT_DEADLINE_MS, remainingBudget()), null);
-    warm.stop();
-  } else {
-    // One shared timer rather than a timer per source. Providers remain in
-    // flight after the response cutoff so their successful results warm cache.
-    await settleBefore(Promise.allSettled(inFlight.map(f => f.promise)), Math.min(SOFT_DEADLINE_MS, remainingBudget()), null);
-  }
-  for (const f of inFlight) {
-    if (f.settled && Array.isArray(f.value)) streams.push(...f.value);
-  }
-  let lateCount = inFlight.filter(f => !f.settled).length;
-
-  // If no stream is available, or fewer than three distinct Priority-1
-  // sources succeeded, retain the bounded hard-window wait. Unsettled mirrors
-  // cannot stall a normal event once a playable Priority-1 quorum is ready.
   const TV_CHANNEL_QUORUM = Number(process.env.TV_CHANNEL_QUORUM || 5);
-  const readyToRespond = () => {
+  const readyToRespond = (eligible = publicationRows()) => {
     if (inFlight.every(f => f.settled)) return true;
-    const eligible = publicationRows();
     if (eligible.length === 0) return false;
     const withinSoftDeadline = (Date.now() - resolutionStartedAt) < SOFT_DEADLINE_MS;
     const priority1Pending = inFlight.some(f => f.isPriority1 && !f.settled);
@@ -2022,6 +1996,28 @@ async function handleStream(type, id, config) {
     if (!hasHigherTierResolved && higherTierPending && withinSoftDeadline) return false;
     return !isTvChannel || eligible.filter(isDirectRow).length >= TV_CHANNEL_QUORUM;
   };
+  const warmPriority1 = new Set(inFlight.filter(f => f.wasWarm).map(f => f.key)).size >= targetP1Quorum;
+  const allSettled = Promise.allSettled(inFlight.map(f => f.promise));
+  const softBudget = () => Math.max(0, Math.min(SOFT_DEADLINE_MS - (Date.now() - resolutionStartedAt), remainingBudget()));
+  const readiness = observeUntil(() => {
+    if (inFlight.every(f => f.settled)) return true;
+    if (targetP1Quorum === 0) return false;
+    const eligible = publicationRows();
+    const readyCount = priority1ReadyCount(eligible);
+    return warmPriority1 ? readyCount >= targetP1Quorum : readyCount > 0 && readyToRespond(eligible);
+  });
+  await settleBefore(readiness.promise, softBudget(), null);
+  readiness.stop();
+  if (!warmPriority1 && softBudget() > 0 && !inFlight.every(f => f.settled)) {
+    // Briefly allow other feeds to join a usable cold response. Their mints
+    // keep running and populate the cache after the grace period expires.
+    await settleBefore(allSettled, Math.min(75, softBudget()), null);
+  }
+  for (const f of inFlight) {
+    if (f.settled && Array.isArray(f.value)) streams.push(...f.value);
+  }
+  let lateCount = inFlight.filter(f => !f.settled).length;
+
   const shouldWait = !readyToRespond() && inFlight.length > 0;
   let timingWaitOutcome = 'no_wait';
 
