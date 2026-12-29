@@ -1,6 +1,7 @@
 const BaseProvider = require('./BaseProvider');
 const MatchEntity = require('../domain/MatchEntity');
 const StreamEntity = require('../domain/StreamEntity');
+const { mapWithConcurrency } = require('../services/BoundedMap');
 const ChannelIdentityService = require('../services/ChannelIdentityService');
 const { parseTimezone } = require('../timezone');
 
@@ -289,7 +290,7 @@ class CdnLiveProvider extends BaseProvider {
    * Decodes the signed M3U8 URL from a CDNLive player page.
    * Caches the decoded URL until token expiry to minimize latency and requests.
    */
-  async _verifyManifest(m3u8Url) {
+  async _verifyManifest(m3u8Url, signal) {
     if (!m3u8Url || typeof m3u8Url !== 'string') return false;
     try {
       const { safeFetch } = require('../services/ProviderOutbound');
@@ -299,7 +300,7 @@ class CdnLiveProvider extends BaseProvider {
           'Referer': 'https://cdnlivetv.tv/',
           'User-Agent': UA
         },
-        signal: AbortSignal.timeout(3500)
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(3500)]) : AbortSignal.timeout(3500)
       });
       if (!res.ok) return false;
       const text = await res.text();
@@ -309,7 +310,7 @@ class CdnLiveProvider extends BaseProvider {
     }
   }
 
-  async decodePlayer(playerUrl) {
+  async decodePlayer(playerUrl, signal) {
     const cached = this._decoded.get(playerUrl);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.url;
@@ -329,6 +330,7 @@ class CdnLiveProvider extends BaseProvider {
       let m3u8Url = '';
 
       for (const url of urlsToTry) {
+        if (signal?.aborted) break;
         try {
           const origin = new URL(url).origin;
           const fetchOpts = {
@@ -338,7 +340,7 @@ class CdnLiveProvider extends BaseProvider {
               'User-Agent': UA,
               'Referer': `${origin}/`
             },
-            signal: AbortSignal.timeout(8000)
+            signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000)
           };
           
           let playerRes = await safeFetch(url, fetchOpts);
@@ -347,7 +349,7 @@ class CdnLiveProvider extends BaseProvider {
             const { workerPool } = require('../services/HlsRewriteService');
             const { signWorkerUrl } = require('../services/WorkerAuth');
             const tried = new Set();
-            for (let attempt = 0; attempt < 3; attempt++) {
+            for (let attempt = 0; attempt < 3 && !signal?.aborted; attempt++) {
               const a = workerPool.pick(null, { exclude: tried });
               if (!a || a.tier === 'paid') break;
               tried.add(a.url);
@@ -356,7 +358,7 @@ class CdnLiveProvider extends BaseProvider {
               playerRes = await safeFetch(edgeUrl, {
                 headersTimeout: 10000,
                 bodyTimeout: 10000,
-                signal: AbortSignal.timeout(8000)
+                signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000)
               });
               if (playerRes.ok) break;
             }
@@ -435,7 +437,7 @@ class CdnLiveProvider extends BaseProvider {
       }
 
       if (m3u8Url) {
-        const isValid = await this._verifyManifest(m3u8Url);
+        const isValid = await this._verifyManifest(m3u8Url, signal);
         if (!isValid) {
           return '';
         }
@@ -460,9 +462,9 @@ class CdnLiveProvider extends BaseProvider {
    * Resolves a CDNLive player URL into a direct StreamEntity with proxyHeaders.
    * Zero server relay: player plays direct from CDN.
    */
-  async resolvePlayer(playerUrl, name) {
+  async resolvePlayer(playerUrl, name, signal) {
     const streams = [];
-    const m3u8Url = await this.decodePlayer(playerUrl);
+    const m3u8Url = signal?.aborted ? null : await this.decodePlayer(playerUrl, signal);
     if (m3u8Url) {
       streams.push(new StreamEntity({
         name: 'CDNLiveTV',
@@ -520,15 +522,17 @@ class CdnLiveProvider extends BaseProvider {
       }
 
       if (item && item.channels && Array.isArray(item.channels)) {
-        for (const [idx, ch] of item.channels.entries()) {
-          if (!ch || typeof ch.url !== 'string' || !ch.url) continue;
+        const signal = AbortSignal.timeout(10000);
+        const feeds = await mapWithConcurrency(item.channels, 3, async (ch, idx) => {
+          if (!ch || typeof ch.url !== 'string' || !ch.url) return [];
           try {
-            const playerStreams = await this.resolvePlayer(ch.url, ch.channel_name || `CDNLive Stream ${idx + 1}`);
-            streams.push(...playerStreams);
+            return await this.resolvePlayer(ch.url, ch.channel_name || `CDNLive Stream ${idx + 1}`, signal);
           } catch (err) {
             console.warn(`[${this.name}] Failed to resolve channel ${idx + 1}:`, err.message);
+            return [];
           }
-        }
+        });
+        return feeds.flat();
       }
     } catch (err) {
       console.error(`[${this.name}] resolveStream failed for ${sourceId}:`, err.message);
