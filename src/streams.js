@@ -488,7 +488,7 @@ async function resolveSource(src, match, config, opts = {}) {
     }
   } catch (e) {
     if (!reportInconclusiveResolution(e, opts) && !hasHardStopCause(e) &&
-        (isTransientStatus(e?.statusCode) || isTransientError(e))) {
+        (e?.code === 'EOPENBREAKER' || isTransientStatus(e?.statusCode) || isTransientError(e))) {
       try { opts?.onInconclusive?.('unavailable'); } catch (_) {}
     }
     try { opts?.onResolveFailure?.(e); } catch (_) {}

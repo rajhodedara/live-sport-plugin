@@ -41,7 +41,7 @@ class RoxieStreamsProvider extends BaseProvider {
       const res = await this.proxyFetch(url, { headers, timeoutMs: 15000 });
       if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status} for ${url}`), { statusCode: res.status });
       return await res.text();
-    });
+    }, { propagateFallbackError: true, errorFilter: isInconclusiveResolutionError });
 
     this.fetchActiveDomain = this.circuitBreaker.wrap(`${this.name}_fetchActiveDomain`, async () => {
       const url = `${this.baseUrl}/domainsz77.txt`;
@@ -308,7 +308,7 @@ class RoxieStreamsProvider extends BaseProvider {
       const html = await this.fetchStreamPage.fire(sourceId);
       return this._parseStreamPageHtml(html, activeDomain);
     } catch (err) {
-      if (isInconclusiveResolutionError(err) || isTransientStatus(err?.statusCode) || isTransientError(err)) throw err;
+      if (err?.code === 'EOPENBREAKER' || isInconclusiveResolutionError(err) || isTransientStatus(err?.statusCode) || isTransientError(err)) throw err;
       console.error(`[${this.name}] resolveStream failed for ${sourceId}:`, err.message);
       return [];
     }

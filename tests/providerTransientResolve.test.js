@@ -5,10 +5,15 @@ const container = require('../src/container');
 const { mintVerifiedSources } = require('../src/streams');
 const SportsBiteProvider = require('../src/providers/SportsBiteProvider');
 const RoxieStreamsProvider = require('../src/providers/RoxieStreamsProvider');
+const CircuitBreakerService = require('../src/services/CircuitBreakerService');
 const StreamResolveCache = require('../src/services/StreamResolveCache');
 
 beforeEach(() => jest.useFakeTimers());
-afterEach(() => jest.useRealTimers());
+let breaker;
+afterEach(() => {
+  for (const entry of breaker?.breakers.values() || []) entry.shutdown();
+  jest.useRealTimers();
+});
 
 test.each([
   ['sportsbite', 429, 'deferred', true],
@@ -18,7 +23,8 @@ test.each([
   ['sportsbite', 404, 'failed', false],
   ['roxiestreams', 404, 'failed', false]
 ])('%s %s is %s (retry: %s)', async (source, failure, status, retry) => {
-  const provider = source === 'sportsbite' ? new SportsBiteProvider() : new RoxieStreamsProvider({ circuitBreaker: { wrap: (_name, fire) => ({ fire }) } });
+  breaker = new CircuitBreakerService();
+  const provider = source === 'sportsbite' ? new SportsBiteProvider() : new RoxieStreamsProvider({ circuitBreaker: breaker });
   const fetch = jest.spyOn(provider, 'proxyFetch').mockImplementation(async () => {
     if (typeof failure === 'number') return { ok: false, status: failure };
     throw Object.assign(new Error(failure), { code: failure });

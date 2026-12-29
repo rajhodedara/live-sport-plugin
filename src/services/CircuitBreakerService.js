@@ -39,12 +39,13 @@ class CircuitBreakerService {
       return this.breakers.get(name);
     }
 
+    const { propagateFallbackError = false, ...breakerOptions } = customOptions;
     const options = {
       timeout: BREAKER_TIMEOUT_MS, // If function takes longer than this, trigger a failure
       errorThresholdPercentage: 50, // When 50% of requests fail, trip the circuit
       resetTimeout: 90 * 1000, // After 90s, try again
       volumeThreshold: 5, // Wait for at least 5 failures before tripping
-      ...customOptions
+      ...breakerOptions
     };
 
     const breaker = new CircuitBreaker(asyncFunction, options);
@@ -54,6 +55,7 @@ class CircuitBreakerService {
       const err = args[args.length - 1];
       const reason = err ? safeErrorMessage(err) : 'Unknown';
       console.warn(`[CircuitBreaker] ${name} Fallback triggered. Reason: ${reason}`);
+      if (propagateFallbackError) return Promise.reject(err);
       return null;
     });
 
