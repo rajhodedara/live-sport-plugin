@@ -1,5 +1,7 @@
 'use strict';
 
+const { isTransientError, isTransientStatus } = require('../services/retry');
+const { isInconclusiveResolutionError } = require('../services/StreamResolutionOutcome');
 const BaseProvider = require('./BaseProvider');
 const MatchEntity = require('../domain/MatchEntity');
 const StreamEntity = require('../domain/StreamEntity');
@@ -121,7 +123,10 @@ class SportsBiteProvider extends BaseProvider {
         timeout: 8000
       });
 
-      if (!res.ok) return streams;
+      if (!res.ok) {
+        if (isTransientStatus(res.status)) throw Object.assign(new Error(`HTTP ${res.status}`), { statusCode: res.status });
+        return streams;
+      }
       const html = typeof res.text === 'function' ? await res.text() : String(res.text || '');
 
       // Parse base64 playlist path from: var source = window.atob("...");
@@ -162,7 +167,7 @@ class SportsBiteProvider extends BaseProvider {
         }
       }));
     } catch (err) {
-      // Guarded failure: return empty array
+      if (isInconclusiveResolutionError(err) || isTransientStatus(err?.statusCode) || isTransientError(err)) throw err;
     }
 
     return streams;

@@ -487,7 +487,10 @@ async function resolveSource(src, match, config, opts = {}) {
       s._isChannelFallback = isChannelFallbackSource(src, s);
     }
   } catch (e) {
-    reportInconclusiveResolution(e, opts);
+    if (!reportInconclusiveResolution(e, opts) && !hasHardStopCause(e) &&
+        (e?.code === 'EOPENBREAKER' || isTransientStatus(e?.statusCode) || isTransientError(e))) {
+      try { opts?.onInconclusive?.('unavailable'); } catch (_) {}
+    }
     try { opts?.onResolveFailure?.(e); } catch (_) {}
     // Distinguish "the network flaked and kept flaking" from "this provider is
     // broken": the first is expected noise, the second wants a stack trace.
