@@ -95,11 +95,11 @@ describe('verified Priority-1 quorum response window', () => {
     expect(response.streams).toHaveLength(3); // late results never mutate the response
   });
 
-  test('cold first click waits the soft window but not the hard deadline once three sources work', async () => {
+  test('cold first click gives slow sources a short grace, not the full soft window, once quorum works', async () => {
     const { id } = fixture({ ready: ['a', 'b', 'c'] });
     let response;
     handleStream('tv', id).then(value => { response = value; });
-    await jest.advanceTimersByTimeAsync(99);
+    await jest.advanceTimersByTimeAsync(74);
     expect(response).toBeUndefined();
     await jest.advanceTimersByTimeAsync(1);
     expect(response.streams).toHaveLength(3);
