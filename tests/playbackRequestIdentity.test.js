@@ -36,3 +36,11 @@ test('keeps different DRM requests separate without changing publication policy'
     ...first, channelName: 'Fixture TV'
   }, third]);
 });
+
+test('specialized quality deduplication preserves separate Vavoo header contexts', () => {
+  const { deduplicateResolutions } = require('../src/streams');
+  const channel = { _source: 'vavoo', channelName: 'TNT Sports 1', title: 'TNT Sports 1 1080p' };
+  const rows = [feed({ Origin: 'https://first.fixture.test' }, channel),
+    feed({ Origin: 'https://second.fixture.test' }, channel)];
+  expect(deduplicateResolutions(rows)).toHaveLength(2);
+});

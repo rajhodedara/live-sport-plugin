@@ -1656,8 +1656,10 @@ function deduplicateResolutions(streams) {
       continue;
     }
 
-    // Deduplicate identical playback URLs for Vavoo & SKTech
-    if (s.url && seenUrls.has(`${s._source || s.name}:${s.url}`)) {
+    const requestIdentity = s.url && JSON.stringify([s._source || s.name, playbackIdentity(s)]);
+    const context = JSON.stringify(playbackContext(s));
+    // Deduplicate identical playback requests for Vavoo & SKTech
+    if (requestIdentity && seenUrls.has(requestIdentity)) {
       continue;
     }
 
@@ -1666,7 +1668,7 @@ function deduplicateResolutions(streams) {
     if (isSktech) {
       const resM = rawTitle.match(/\b(1080p|720p|540p|480p|360p|240p|144p)\b/);
       if (!resM) {
-        if (s.url) seenUrls.add(`${s._source || s.name}:${s.url}`);
+        if (requestIdentity) seenUrls.add(requestIdentity);
         dedupedStreams.push(s);
         continue;
       }
@@ -1678,11 +1680,11 @@ function deduplicateResolutions(streams) {
       }
 
       // Keep both 1080p and 720p per stream feed, preventing duplicate identical resolutions
-      const baseKey = `sktech:${s.name || ''}:${resTag}:${rawTitle.replace(/\b(1080p|720p|540p|480p|360p|240p|144p)\b/g, '').replace(/[\s\(\)\[\]]+/g, ' ').trim()}`;
+      const baseKey = `sktech:${s.name || ''}:${resTag}:${rawTitle.replace(/\b(1080p|720p|540p|480p|360p|240p|144p)\b/g, '').replace(/[\s\(\)\[\]]+/g, ' ').trim()}:${context}`;
 
       if (!streamGroupMap.has(baseKey)) {
         streamGroupMap.set(baseKey, s);
-        if (s.url) seenUrls.add(`${s._source || s.name}:${s.url}`);
+        if (requestIdentity) seenUrls.add(requestIdentity);
         dedupedStreams.push(s);
       }
       continue;
@@ -1697,7 +1699,7 @@ function deduplicateResolutions(streams) {
       const channelIdent = ChannelIdentityService.parseChannel(s.channelName || s.canonicalChannel || s.title || '');
       const channelKey = channelIdent.identityKey || 'vavoo_channel';
       const clusterKey = getVavooClusterKey(s);
-      const baseKey = `vavoo:${channelKey}:${resTag}:${clusterKey}:${lang}`;
+      const baseKey = `vavoo:${channelKey}:${resTag}:${clusterKey}:${lang}:${context}`;
 
       if (streamGroupMap.has(baseKey)) {
         const existing = streamGroupMap.get(baseKey);
@@ -1707,14 +1709,14 @@ function deduplicateResolutions(streams) {
           if (idx !== -1) {
             dedupedStreams[idx] = s;
             streamGroupMap.set(baseKey, s);
-            if (s.url) seenUrls.add(`${s._source || s.name}:${s.url}`);
+            if (requestIdentity) seenUrls.add(requestIdentity);
           }
         }
         continue;
       }
 
       streamGroupMap.set(baseKey, s);
-      if (s.url) seenUrls.add(`${s._source || s.name}:${s.url}`);
+      if (requestIdentity) seenUrls.add(requestIdentity);
       dedupedStreams.push(s);
     }
   }
